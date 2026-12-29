@@ -603,7 +603,7 @@ namespace DBSyncTool.Services
 
         /// <summary>
         /// Thrown when a nonclustered index disabled for a STREAM load cannot be rebuilt (e.g. a
-        /// unique index finds duplicates). The message names the index and the SQL to fix it.
+        /// unique index finds duplicates). The message names the index and how to repair it.
         /// </summary>
         public sealed class IndexRebuildException : Exception
         {
@@ -765,7 +765,7 @@ namespace DBSyncTool.Services
                 {
                     // Keep the original error; say exactly what is left to do by hand
                     string left = toRebuild.Count > result.IndexesRebuilt
-                        ? $" Indexes still disabled: {string.Join(", ", toRebuild.Select(i => i.Name))} - use Rebuild Indexes (command line: rebuild-indexes), then run:"
+                        ? $" Indexes disabled for the load, some may still be disabled: {string.Join(", ", toRebuild.Select(i => i.Name))} - use Rebuild Indexes (command line: rebuild-indexes), then run:"
                         : "";
                     string message = $"Cleanup after the failed load of {t} failed ({cleanupEx.Message}).{left} ALTER TABLE [{t}] ENABLE TRIGGER ALL";
                     _logger($"[AxDB] ERROR: {message}");
@@ -1076,8 +1076,8 @@ namespace DBSyncTool.Services
             }
             catch (Exception ex)
             {
-                _logger($"[AxDB] ERROR: {tableName}: columnstore index rebuild after the failure failed ({ex.Message}) - run: " +
-                        string.Join(" ; ", toRebuild.Select(i => StreamIndexSql.Rebuild(tableName, i.Name))));
+                _logger($"[AxDB] ERROR: {tableName}: columnstore index rebuild after the failure failed ({ex.Message}) - use Rebuild Indexes " +
+                        $"(command line: rebuild-indexes): {string.Join(", ", toRebuild.Select(i => i.Name))}");
             }
             toRebuild.Clear();
         }
@@ -1104,7 +1104,7 @@ namespace DBSyncTool.Services
         /// ALTER INDEX ... REBUILD for each index, one after the other, without the cancellation
         /// token (generous timeout), then its DBSyncTool marker is dropped (kept when the rebuild
         /// fails, so the next STREAM run rebuilds it). A connection lost on the way is replaced and the index
-        /// retried once; any other error is collected (message names the index and the fix SQL)
+        /// retried once; any other error is collected (message names the index and how to repair it)
         /// and the remaining indexes are still rebuilt.
         /// </summary>
         private async Task<List<string>> RebuildIndexesAsync(string tableName, List<StreamIndex> indexes,

@@ -53,8 +53,8 @@ IF @compression IN (N'ROW', N'PAGE')
         }
 
         /// <summary>
-        /// Reads the stored compression and returns the REBUILD statement to run. The read waits for
-        /// the same locks as the REBUILD, so <paramref name="timeoutSeconds"/> must be the timeout
+        /// Reads the stored compression and returns the REBUILD statement to run. The read can wait
+        /// behind a schema lock on the table, like the REBUILD, so <paramref name="timeoutSeconds"/> must be the timeout
         /// of the REBUILD: a shorter one would leave the index disabled.
         /// </summary>
         public static async Task<string> GetRebuildSqlAsync(string rebuildSql, string tableName, string indexName,

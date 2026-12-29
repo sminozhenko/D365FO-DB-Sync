@@ -349,7 +349,7 @@ namespace DBSyncTool.Helpers
             sql.AppendLine($"-- (kept meanwhile in the extended property {Services.IndexCompressionKeeper.PropertyName} of the index)");
             sql.AppendLine(StreamIndexSql.DropMarker(t, "<index>") + "   -- only after a successful rebuild");
             sql.AppendLine("-- A failed rebuild (e.g. duplicates for a unique index) → InsertError naming the index, the duplicate");
-            sql.AppendLine("-- check; its marker stays, so the next STREAM run rebuilds it;");
+            sql.AppendLine("-- check; its marker stays: the next run is blocked until Rebuild Indexes has repaired the index;");
             sql.AppendLine("-- the other indexes are still rebuilt");
             sql.AppendLine($"ALTER TABLE [{t}] ENABLE TRIGGER ALL             -- always re-enabled, also on error");
             sql.AppendLine("-- On error the table may be partially filled (FetchError / InsertError); the retry starts with the TRUNCATE again");
