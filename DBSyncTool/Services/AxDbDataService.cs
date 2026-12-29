@@ -284,6 +284,7 @@ namespace DBSyncTool.Services
             {
                 foreach (string index in indexes)
                 {
+                    await IndexCompressionKeeper.RememberAsync(tableName, index, connection, TriggerCommandTimeoutSeconds, cancellationToken);
                     string sql = $"ALTER INDEX [{index}] ON [{tableName}] DISABLE";
                     _logger($"[AxDB SQL] {sql}");
                     await ExecuteNonQueryAsync(sql, connection, null, cancellationToken, TriggerCommandTimeoutSeconds);
@@ -323,13 +324,15 @@ namespace DBSyncTool.Services
             foreach (string index in indexes)
             {
                 string sql = $"ALTER INDEX [{index}] ON [{tableName}] REBUILD";
-                _logger($"[AxDB SQL] {sql}");
                 try
                 {
+                    sql = await IndexCompressionKeeper.CompleteRebuildSqlAsync(sql, tableName, index, connection, TriggerCommandTimeoutSeconds);
+                    _logger($"[AxDB SQL] {sql}");
                     // The rebuild is the price paid for the faster insert; it gets the full
                     // configured command timeout rather than the short DDL one.
                     await ExecuteNonQueryAsync(sql, connection, null, CancellationToken.None,
                         _connectionSettings.CommandTimeout);
+                    await IndexCompressionKeeper.ForgetAsync(tableName, index, connection, TriggerCommandTimeoutSeconds, _logger);
                 }
                 catch (Exception ex)
                 {
@@ -381,12 +384,14 @@ namespace DBSyncTool.Services
             foreach (var (table, index) in disabled)
             {
                 string sql = $"ALTER INDEX [{index}] ON [{table}] REBUILD";
-                _logger($"[AxDB SQL] {sql}");
                 try
                 {
+                    sql = await IndexCompressionKeeper.CompleteRebuildSqlAsync(sql, table, index, connection, TriggerCommandTimeoutSeconds);
+                    _logger($"[AxDB SQL] {sql}");
                     await ExecuteNonQueryAsync(sql, connection, null, cancellationToken,
                         _connectionSettings.CommandTimeout);
                     rebuilt.Add($"{table}.{index}");
+                    await IndexCompressionKeeper.ForgetAsync(table, index, connection, TriggerCommandTimeoutSeconds, _logger);
 
                     // Marker-owned (STREAM / columnstore guard): drop the marker once the index is back
                     if (marked.Contains($"{table}|{index}"))
@@ -876,6 +881,7 @@ namespace DBSyncTool.Services
             {
                 // Marker first: from here on the index is ours, even if the process dies
                 await ExecuteNonQueryAsync(StreamIndexSql.AddMarker(tableName, index.Name, stamp), connection, null, cancellationToken, TriggerCommandTimeoutSeconds);
+                await IndexCompressionKeeper.RememberAsync(tableName, index.Name, connection, TriggerCommandTimeoutSeconds, cancellationToken);
                 toRebuild.Add(index);
                 await ExecuteNonQueryAsync(StreamIndexSql.Disable(tableName, index.Name), connection, null, cancellationToken, TriggerCommandTimeoutSeconds);
                 result.IndexesDisabled++;
@@ -1119,9 +1125,12 @@ namespace DBSyncTool.Services
                         var indexSw = Stopwatch.StartNew();
                         try
                         {
+                            sql = await IndexCompressionKeeper.CompleteRebuildSqlAsync(StreamIndexSql.Rebuild(tableName, index.Name),
+                                tableName, index.Name, current, TriggerCommandTimeoutSeconds);
                             await ExecuteNonQueryAsync(sql, current, null, CancellationToken.None, StreamIndexSql.RebuildCommandTimeoutSeconds);
                             result.IndexesRebuilt++;
                             _logger($"[AxDB SQL] {sql}   ({indexSw.Elapsed.TotalSeconds:F2}s)");
+                            await IndexCompressionKeeper.ForgetAsync(tableName, index.Name, current, TriggerCommandTimeoutSeconds, _logger);
                             try
                             {
                                 await ExecuteNonQueryAsync(StreamIndexSql.DropMarker(tableName, index.Name), current, null, CancellationToken.None, TriggerCommandTimeoutSeconds);
