@@ -54,6 +54,7 @@ namespace DBSyncTool.Helpers
             {
                 sql.AppendLine($"ALTER INDEX [<each index above>] ON [{table.TableName}] REBUILD       -- also on error/cancellation");
                 sql.AppendLine("--   index with ROW / PAGE compression: REBUILD WITH (DATA_COMPRESSION = <the same>), a DISABLE loses it");
+                sql.AppendLine($"--   (kept meanwhile in the extended property {Services.IndexCompressionKeeper.PropertyName} of the index)");
                 sql.AppendLine("--   a rebuild that fails (duplicate key on a unique index) leaves that index disabled");
                 sql.AppendLine("--   and blocks the next run until Rebuild Indexes has put it back");
             }
@@ -345,9 +346,10 @@ namespace DBSyncTool.Helpers
             sql.AppendLine("-- connection if the bulk copy broke the old one), one index after the other:");
             sql.AppendLine(StreamIndexSql.Rebuild(t, "<index>") + "   -- each index disabled above (or found disabled with the marker)");
             sql.AppendLine("-- index with ROW / PAGE compression: REBUILD WITH (DATA_COMPRESSION = <the same>), a DISABLE loses it");
+            sql.AppendLine($"-- (kept meanwhile in the extended property {Services.IndexCompressionKeeper.PropertyName} of the index)");
             sql.AppendLine(StreamIndexSql.DropMarker(t, "<index>") + "   -- only after a successful rebuild");
             sql.AppendLine("-- A failed rebuild (e.g. duplicates for a unique index) → InsertError naming the index, the duplicate");
-            sql.AppendLine("-- check and the REBUILD statement to run; its marker stays, so the next STREAM run rebuilds it;");
+            sql.AppendLine("-- check; its marker stays, so the next STREAM run rebuilds it;");
             sql.AppendLine("-- the other indexes are still rebuilt");
             sql.AppendLine($"ALTER TABLE [{t}] ENABLE TRIGGER ALL             -- always re-enabled, also on error");
             sql.AppendLine("-- On error the table may be partially filled (FetchError / InsertError); the retry starts with the TRUNCATE again");

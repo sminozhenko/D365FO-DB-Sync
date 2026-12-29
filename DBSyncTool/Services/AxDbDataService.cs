@@ -326,7 +326,7 @@ namespace DBSyncTool.Services
                 string sql = $"ALTER INDEX [{index}] ON [{tableName}] REBUILD";
                 try
                 {
-                    sql = await IndexCompressionKeeper.CompleteRebuildSqlAsync(sql, tableName, index, connection, TriggerCommandTimeoutSeconds);
+                    sql = await IndexCompressionKeeper.GetRebuildSqlAsync(sql, tableName, index, connection, _connectionSettings.CommandTimeout);
                     _logger($"[AxDB SQL] {sql}");
                     // The rebuild is the price paid for the faster insert; it gets the full
                     // configured command timeout rather than the short DDL one.
@@ -386,7 +386,7 @@ namespace DBSyncTool.Services
                 string sql = $"ALTER INDEX [{index}] ON [{table}] REBUILD";
                 try
                 {
-                    sql = await IndexCompressionKeeper.CompleteRebuildSqlAsync(sql, table, index, connection, TriggerCommandTimeoutSeconds);
+                    sql = await IndexCompressionKeeper.GetRebuildSqlAsync(sql, table, index, connection, _connectionSettings.CommandTimeout);
                     _logger($"[AxDB SQL] {sql}");
                     await ExecuteNonQueryAsync(sql, connection, null, cancellationToken,
                         _connectionSettings.CommandTimeout);
@@ -765,7 +765,7 @@ namespace DBSyncTool.Services
                 {
                     // Keep the original error; say exactly what is left to do by hand
                     string left = toRebuild.Count > result.IndexesRebuilt
-                        ? " Run for every disabled index: " + string.Join(" ; ", toRebuild.Select(i => StreamIndexSql.Rebuild(t, i.Name))) + " ;"
+                        ? $" Indexes still disabled: {string.Join(", ", toRebuild.Select(i => i.Name))} - use Rebuild Indexes (command line: rebuild-indexes), then run:"
                         : "";
                     string message = $"Cleanup after the failed load of {t} failed ({cleanupEx.Message}).{left} ALTER TABLE [{t}] ENABLE TRIGGER ALL";
                     _logger($"[AxDB] ERROR: {message}");
@@ -1119,14 +1119,14 @@ namespace DBSyncTool.Services
             {
                 foreach (var index in indexes)
                 {
-                    string sql = StreamIndexSql.Rebuild(tableName, index.Name);
+                    string plainRebuild = StreamIndexSql.Rebuild(tableName, index.Name);
                     for (int attempt = 1; ; attempt++)
                     {
                         var indexSw = Stopwatch.StartNew();
                         try
                         {
-                            sql = await IndexCompressionKeeper.CompleteRebuildSqlAsync(StreamIndexSql.Rebuild(tableName, index.Name),
-                                tableName, index.Name, current, TriggerCommandTimeoutSeconds);
+                            string sql = await IndexCompressionKeeper.GetRebuildSqlAsync(plainRebuild, tableName, index.Name,
+                                current, StreamIndexSql.RebuildCommandTimeoutSeconds);
                             await ExecuteNonQueryAsync(sql, current, null, CancellationToken.None, StreamIndexSql.RebuildCommandTimeoutSeconds);
                             result.IndexesRebuilt++;
                             _logger($"[AxDB SQL] {sql}   ({indexSw.Elapsed.TotalSeconds:F2}s)");
@@ -1153,8 +1153,8 @@ namespace DBSyncTool.Services
                         catch (Exception ex)
                         {
                             string fix = index.IsUnique && !string.IsNullOrEmpty(index.KeyColumns)
-                                ? $"find the duplicates with: {StreamIndexSql.DuplicateCheck(tableName, index.KeyColumns)} ; remove them, then run: {sql}"
-                                : $"fix the cause, then run: {sql}";
+                                ? $"find the duplicates with: {StreamIndexSql.DuplicateCheck(tableName, index.KeyColumns)} ; remove them, then use Rebuild Indexes (command line: rebuild-indexes)"
+                                : "fix the cause, then use Rebuild Indexes (command line: rebuild-indexes)";
                             string message = $"Index {StreamIndexSql.Quote(index.Name)} on {tableName} could not be rebuilt after the load and stays DISABLED " +
                                              $"({(ex is SqlException se ? $"SqlException {se.Number}: " : "")}{ex.Message.Trim()}) - {fix}";
                             failures.Add(message);

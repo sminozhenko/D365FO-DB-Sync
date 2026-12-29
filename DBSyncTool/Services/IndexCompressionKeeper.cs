@@ -11,7 +11,7 @@ namespace DBSyncTool.Services
     /// stored in an extended property of the index before the DISABLE and named in the REBUILD.
     /// Like the <see cref="StreamIndexSql.MarkerName"/> marker it lives in the database, so it is
     /// still there when the process was killed and Rebuild Indexes repairs the table later.
-    /// Used by both routes that disable indexes (STREAM and in-memory TRUNCATE).
+    /// Used by both routes that disable indexes (STREAM and in-memory TRUNCATE) and by Rebuild Indexes.
     /// </summary>
     public static class IndexCompressionKeeper
     {
@@ -52,8 +52,12 @@ IF @compression IN (N'ROW', N'PAGE')
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        /// <summary>The REBUILD statement to run, with the stored compression if there is one.</summary>
-        public static async Task<string> CompleteRebuildSqlAsync(string rebuildSql, string tableName, string indexName,
+        /// <summary>
+        /// Reads the stored compression and returns the REBUILD statement to run. The read waits for
+        /// the same locks as the REBUILD, so <paramref name="timeoutSeconds"/> must be the timeout
+        /// of the REBUILD: a shorter one would leave the index disabled.
+        /// </summary>
+        public static async Task<string> GetRebuildSqlAsync(string rebuildSql, string tableName, string indexName,
             SqlConnection connection, int timeoutSeconds)
         {
             using var command = new SqlCommand(RecallSql(tableName, indexName), connection) { CommandTimeout = timeoutSeconds };
