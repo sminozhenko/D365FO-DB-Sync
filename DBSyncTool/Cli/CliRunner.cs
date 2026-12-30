@@ -382,13 +382,13 @@ namespace DBSyncTool.Cli
 
         private async Task<(int, string, string)> RebuildIndexesAsync()
         {
-            var finder = new ToolDisabledIndexFinder(_runConfig.AxDbConnection);
+            var toolDisabledIndexFinder = new ToolDisabledIndexFinder(_runConfig.AxDbConnection);
 
             // Only the indexes this tool disabled - a D365FO database has others that are not ours
-            var disabled = await finder.FindAsync(CancellationToken.None);
+            var disabled = await toolDisabledIndexFinder.FindAsync(CancellationToken.None);
             if (disabled.Count == 0)
             {
-                int foreign = await finder.CountAllDisabledAsync(CancellationToken.None);
+                int foreign = await toolDisabledIndexFinder.CountAllDisabledAsync(CancellationToken.None);
                 string none = "No indexes are left disabled by this tool" +
                               (foreign > 0 ? $" (AxDB has {foreign} disabled index(es) this tool did not disable - left alone)" : "");
                 _log.Write(none);
@@ -542,8 +542,8 @@ namespace DBSyncTool.Cli
         {
             try
             {
-                var finder = new ToolDisabledIndexFinder(_runConfig.AxDbConnection);
-                return await finder.FindAsync(CancellationToken.None);
+                var toolDisabledIndexFinder = new ToolDisabledIndexFinder(_runConfig.AxDbConnection);
+                return await toolDisabledIndexFinder.FindAsync(CancellationToken.None);
             }
             catch (Exception ex)
             {

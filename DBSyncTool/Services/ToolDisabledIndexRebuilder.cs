@@ -12,7 +12,7 @@ namespace DBSyncTool.Services
         private readonly string _connectionString;
         private readonly int _timeoutSeconds;
         private readonly Action<string> _logger;
-        private readonly ToolDisabledIndexFinder _finder;
+        private readonly ToolDisabledIndexFinder _toolDisabledIndexFinder;
         private readonly SingleIndexRebuilder _singleIndexRebuilder;
 
         public ToolDisabledIndexRebuilder(ConnectionSettings axDbConnection, Action<string> logger)
@@ -20,7 +20,7 @@ namespace DBSyncTool.Services
             _connectionString = axDbConnection.BuildConnectionString(isAzure: false);
             _timeoutSeconds = axDbConnection.CommandTimeout;
             _logger = logger;
-            _finder = new ToolDisabledIndexFinder(axDbConnection);
+            _toolDisabledIndexFinder = new ToolDisabledIndexFinder(axDbConnection);
             _singleIndexRebuilder = new SingleIndexRebuilder(logger);
         }
 
@@ -35,7 +35,7 @@ namespace DBSyncTool.Services
 
             int rebuilt = 0;
             var failures = new List<string>();
-            foreach (var index in await _finder.FindAsync(connection, cancellationToken))
+            foreach (var index in await _toolDisabledIndexFinder.FindAsync(connection, cancellationToken))
             {
                 try
                 {
@@ -51,7 +51,7 @@ namespace DBSyncTool.Services
             }
 
             // Searching again deletes the breadcrumb files of every table that is clean again
-            await _finder.FindAsync(connection, CancellationToken.None);
+            await _toolDisabledIndexFinder.FindAsync(connection, CancellationToken.None);
 
             if (failures.Count > 0)
                 throw new Exception($"{failures.Count} index(es) could not be rebuilt - " + string.Join("; ", failures));

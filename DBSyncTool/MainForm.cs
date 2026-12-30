@@ -909,17 +909,17 @@ namespace DBSyncTool
             try
             {
                 btnRebuildIndexes.Enabled = false;
-                var finder = new ToolDisabledIndexFinder(_currentConfig.AxDbConnection);
+                var toolDisabledIndexFinder = new ToolDisabledIndexFinder(_currentConfig.AxDbConnection);
                 // Created before the first await: the configuration can be switched while the search or the question is open
-                var rebuilder = new ToolDisabledIndexRebuilder(_currentConfig.AxDbConnection, Log);
+                var toolDisabledIndexRebuilder = new ToolDisabledIndexRebuilder(_currentConfig.AxDbConnection, Log);
 
                 // Only indexes this tool disabled. A D365FO database routinely has others
                 // disabled that are none of our business.
-                var disabled = await finder.FindAsync(CancellationToken.None);
+                var disabled = await toolDisabledIndexFinder.FindAsync(CancellationToken.None);
 
                 if (disabled.Count == 0)
                 {
-                    int foreignCount = await finder.CountAllDisabledAsync(CancellationToken.None);
+                    int foreignCount = await toolDisabledIndexFinder.CountAllDisabledAsync(CancellationToken.None);
                     string note = foreignCount > 0
                         ? $"\n\nAxDB has {foreignCount} disabled index(es) that this tool did not disable. " +
                           "They were not touched and are left alone."
@@ -939,7 +939,7 @@ namespace DBSyncTool
                 }
 
                 Log($"Rebuilding {disabled.Count} disabled index(es)...");
-                int rebuilt = await Task.Run(() => rebuilder.RebuildAllAsync(CancellationToken.None));
+                int rebuilt = await Task.Run(() => toolDisabledIndexRebuilder.RebuildAllAsync(CancellationToken.None));
                 Log($"Rebuilt {rebuilt} index(es)");
                 MessageBox.Show($"Rebuilt {rebuilt} index(es).", "Rebuild Indexes",
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -974,8 +974,8 @@ namespace DBSyncTool
             IReadOnlyList<ToolDisabledIndex> disabled;
             try
             {
-                var finder = new ToolDisabledIndexFinder(_currentConfig.AxDbConnection);
-                disabled = await finder.FindAsync(CancellationToken.None);
+                var toolDisabledIndexFinder = new ToolDisabledIndexFinder(_currentConfig.AxDbConnection);
+                disabled = await toolDisabledIndexFinder.FindAsync(CancellationToken.None);
             }
             catch (Exception ex)
             {
