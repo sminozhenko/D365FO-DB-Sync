@@ -21,9 +21,10 @@ namespace DBSyncTool.Services
         /// Stores the compression of an enabled index; replaces a value left by an earlier run.
         /// Nothing is stored for an uncompressed index, a columnstore index, or an index whose
         /// partitions are compressed differently.
-        /// NOLOCK: sys.partitions is searched through the rows of all tables, and ALTER INDEX ... REBUILD
-        /// keeps the row of its index locked until it ends. Without the hint this query waits for the
-        /// rebuilds of other tables and times out. Nobody else changes the index that is read here.
+        /// NOLOCK: SQL Server scans the sys.partitions rows of all tables, and ALTER INDEX ... REBUILD keeps
+        /// the rows of its index locked until it ends. Without the hint this query waits for the rebuilds of
+        /// other tables and times out. The dirty read is acceptable: no other worker changes this index, and
+        /// a missed value only means that it is rebuilt uncompressed.
         /// </summary>
         public static string RememberSql(string tableName, string indexName) =>
             $@"DECLARE @compression nvarchar(60) =
