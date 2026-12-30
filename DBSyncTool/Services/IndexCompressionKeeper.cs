@@ -21,12 +21,15 @@ namespace DBSyncTool.Services
         /// Stores the compression of an enabled index; replaces a value left by an earlier run.
         /// Nothing is stored for an uncompressed index, a columnstore index, or an index whose
         /// partitions are compressed differently.
+        /// NOLOCK: sys.partitions is searched through the rows of all tables, and ALTER INDEX ... REBUILD
+        /// keeps the row of its index locked until it ends. Without the hint this query waits for the
+        /// rebuilds of other tables and times out. Nobody else changes the index that is read here.
         /// </summary>
         public static string RememberSql(string tableName, string indexName) =>
             $@"DECLARE @compression nvarchar(60) =
     (SELECT CASE WHEN MIN(p.data_compression) = MAX(p.data_compression) THEN MAX(p.data_compression_desc) END
        FROM sys.indexes i
-       JOIN sys.partitions p ON p.object_id = i.object_id AND p.index_id = i.index_id
+       JOIN sys.partitions p WITH (NOLOCK) ON p.object_id = i.object_id AND p.index_id = i.index_id
       WHERE {IndexFilter(tableName, indexName)});
 {ForgetSql(tableName, indexName)};
 IF @compression IN (N'ROW', N'PAGE')
