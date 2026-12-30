@@ -891,7 +891,7 @@ namespace DBSyncTool
         }
 
         /// <summary>
-        /// Rebuilds every disabled nonclustered index in AxDB. Needed when the program was
+        /// Rebuilds the indexes this tool left disabled in AxDB. Needed when the program was
         /// killed while a TRUNCATE-mode load had them turned off - no operation will start
         /// until they are back.
         /// </summary>
@@ -909,15 +909,17 @@ namespace DBSyncTool
             try
             {
                 btnRebuildIndexes.Enabled = false;
-                var axDbService = new AxDbDataService(_currentConfig.AxDbConnection, Log);
+                var toolDisabledIndexFinder = new ToolDisabledIndexFinder(_currentConfig.AxDbConnection);
+                // Created before the first await: the configuration can be switched while the search or the question is open
+                var toolDisabledIndexRebuilder = new ToolDisabledIndexRebuilder(_currentConfig.AxDbConnection, Log);
 
                 // Only indexes this tool disabled. A D365FO database routinely has others
                 // disabled that are none of our business.
-                var disabled = await axDbService.GetOwnDisabledIndexesAsync(CancellationToken.None);
+                var disabled = await toolDisabledIndexFinder.FindAsync(CancellationToken.None);
 
                 if (disabled.Count == 0)
                 {
-                    int foreignCount = (await axDbService.GetAllDisabledIndexesAsync(CancellationToken.None)).Count;
+                    int foreignCount = await toolDisabledIndexFinder.CountAllDisabledAsync(CancellationToken.None);
                     string note = foreignCount > 0
                         ? $"\n\nAxDB has {foreignCount} disabled index(es) that this tool did not disable. " +
                           "They were not touched and are left alone."
@@ -937,9 +939,9 @@ namespace DBSyncTool
                 }
 
                 Log($"Rebuilding {disabled.Count} disabled index(es)...");
-                var rebuilt = await Task.Run(() => axDbService.RebuildOwnDisabledIndexesAsync(CancellationToken.None));
-                Log($"Rebuilt {rebuilt.Count} index(es)");
-                MessageBox.Show($"Rebuilt {rebuilt.Count} index(es).", "Rebuild Indexes",
+                int rebuilt = await Task.Run(() => toolDisabledIndexRebuilder.RebuildAllAsync(CancellationToken.None));
+                Log($"Rebuilt {rebuilt} index(es)");
+                MessageBox.Show($"Rebuilt {rebuilt} index(es).", "Rebuild Indexes",
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
@@ -953,7 +955,7 @@ namespace DBSyncTool
             }
         }
 
-        private static string DescribeDisabledIndexes(List<(string TableName, string IndexName)> disabled)
+        private static string DescribeDisabledIndexes(IReadOnlyList<ToolDisabledIndex> disabled)
         {
             var lines = disabled.Take(20).Select(d => $"  {d.TableName}.{d.IndexName}").ToList();
             if (disabled.Count > 20)
@@ -969,11 +971,11 @@ namespace DBSyncTool
         /// </summary>
         private async Task<bool> CheckDisabledIndexesAsync()
         {
-            List<(string TableName, string IndexName)> disabled;
+            IReadOnlyList<ToolDisabledIndex> disabled;
             try
             {
-                var axDbService = new AxDbDataService(_currentConfig.AxDbConnection, Log);
-                disabled = await axDbService.GetOwnDisabledIndexesAsync(CancellationToken.None);
+                var toolDisabledIndexFinder = new ToolDisabledIndexFinder(_currentConfig.AxDbConnection);
+                disabled = await toolDisabledIndexFinder.FindAsync(CancellationToken.None);
             }
             catch (Exception ex)
             {
@@ -982,13 +984,13 @@ namespace DBSyncTool
                 return true;
             }
 
-            // GetOwnDisabledIndexesAsync already pruned any breadcrumb that is clean again
+            // FindAsync already pruned any breadcrumb that is clean again
             if (disabled.Count == 0)
                 return true;
 
             Log($"BLOCKED: {disabled.Count} index(es) left disabled by this tool - use Rebuild Indexes on the Connection tab");
-            foreach (var (table, index) in disabled)
-                Log($"  disabled: {table}.{index}");
+            foreach (var index in disabled)
+                Log($"  disabled: {index.TableName}.{index.IndexName}");
 
             MessageBox.Show(
                 $"{disabled.Count} index(es) are still disabled from a load that did not finish:\n\n" +

@@ -468,6 +468,13 @@ Test 'rebuild-indexes: one index fails, the others are rebuilt, a second start r
     $r = Invoke-Tool @('rebuild-indexes') 'rebuild_second_start'
     Assert-Equal 0 $r.ExitCode 'exit code after the duplicate is gone'
     Assert-Clean
+
+    # an index disabled by somebody else (no marker, no breadcrumb file) is reported and left alone
+    Invoke-TargetSql 'ALTER INDEX I_90001NAMEIDX ON ZZLARGE DISABLE'
+    $r = Invoke-Tool @('rebuild-indexes') 'rebuild_not_ours'
+    Assert-Equal 0 $r.ExitCode 'exit code when only an index of somebody else is disabled'
+    Assert-That ($r.Result.message -like '*AxDB has 1 disabled index(es) this tool did not disable*') "the message counts it: $($r.Result.message)"
+    Assert-Equal 1 (Invoke-TargetSql "SELECT CONVERT(int, is_disabled) FROM sys.indexes WHERE object_id = OBJECT_ID('ZZLARGE') AND name = 'I_90001NAMEIDX'" -Scalar) 'the index is still disabled'
 }
 
 Test 'compressed indexes keep their compression after a large load' {
