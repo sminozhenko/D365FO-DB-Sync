@@ -368,8 +368,10 @@ Connection tab under **Execution Settings** as *Disable indexes over N records*.
 - Only plain `NONCLUSTERED` indexes are considered, so columnstore/XML/spatial are left alone.
 - The rebuild runs **before** `UpdateSequenceAsync`, which reads `MAX(RecId)` and wants its index back.
 - A DISABLE that fails after some indexes of the table are already off (lock timeout, an index SQL Server refuses to disable, Stop) rebuilds those before the error is reported (`DisableIndexesAsync`). The caller never receives the list in that case, so otherwise the table would keep disabled indexes and its breadcrumb would block every later run until **Rebuild Indexes** is used.
-- **ROW / PAGE compression is kept** (`Services/IndexCompressionKeeper.cs`, used by this route, the STREAM
-  route and Rebuild Indexes). SQL Server forgets the compression of a disabled nonclustered index: a plain
+- **ROW / PAGE compression is kept** (`Services/IndexCompressionKeeper.cs`). This route and the
+  STREAM route disable an index through `DisableIndexAsync` in `AxDbDataService`, which stores it; both and
+  Rebuild Indexes rebuild through `RebuildIndexAsync`, which restores it. Never run the DISABLE or REBUILD of a
+  rowstore index directly. SQL Server forgets the compression of a disabled nonclustered index: a plain
   REBUILD brings it back uncompressed. So the compression is stored in the extended property
   `DBSyncTool_IndexCompression` of the index before the DISABLE, the REBUILD names it
   (`WITH (DATA_COMPRESSION = PAGE)`), and the property is removed afterwards. It lives in AxDB, so it
