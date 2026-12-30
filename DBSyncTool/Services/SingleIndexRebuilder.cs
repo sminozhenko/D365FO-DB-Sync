@@ -10,14 +10,14 @@ namespace DBSyncTool.Services
     /// (see <see cref="IndexCompressionStore"/>). Which indexes, in which order, and what happens after a
     /// failure is decided by the caller.
     /// </summary>
-    public sealed class IndexMaintenance
+    public sealed class SingleIndexRebuilder
     {
         // Property changes and DISABLE are short; the limit is for waiting on a lock of another session.
         private const int ShortCommandTimeoutSeconds = 120;
 
         private readonly Action<string> _logger;
 
-        public IndexMaintenance(Action<string> logger)
+        public SingleIndexRebuilder(Action<string> logger)
         {
             _logger = logger;
         }
