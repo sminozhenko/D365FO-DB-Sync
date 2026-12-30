@@ -465,7 +465,7 @@ Test 'compressed indexes keep their compression after a large load' {
     $r = Invoke-Tool @('run') 'compression_inmemory'
     Assert-RunOk $r
     Assert-Equal 'OptimizedTruncate' (Get-TableResult $r ZZLARGE).mode 'route of ZZLARGE'
-    Assert-LogContains $r 'ALTER INDEX \[I_90001NAMEIDX\] ON \[ZZLARGE\] REBUILD WITH \(DATA_COMPRESSION = PAGE\)' 'the in-memory reload rebuilt the index'
+    Assert-LogContains $r 'ALTER INDEX \[I_90001NAMEIDX\] ON \[dbo\]\.\[ZZLARGE\] REBUILD WITH \(DATA_COMPRESSION = PAGE\)' 'the in-memory reload rebuilt the index'
     Assert-Compression 'after an in-memory reload'
 
     # what a killed streamed load leaves behind: marker and stored compression on a disabled index

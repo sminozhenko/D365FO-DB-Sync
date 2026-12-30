@@ -36,7 +36,7 @@ namespace DBSyncTool.Helpers
                 sql.AppendLine($"  AND NOT EXISTS (SELECT 1 FROM sys.foreign_keys fk                 -- disabling one of these would");
                 sql.AppendLine($"                  WHERE fk.referenced_object_id = i.object_id      -- silently disable the FK too,");
                 sql.AppendLine($"                    AND fk.key_index_id = i.index_id)              -- and a REBUILD never restores it");
-                sql.AppendLine($"ALTER INDEX [<each index above>] ON [{table.TableName}] DISABLE");
+                sql.AppendLine(StreamIndexSql.Disable(table.TableName, "<each index above>"));
             }
             else if (threshold > 0)
             {
@@ -52,7 +52,7 @@ namespace DBSyncTool.Helpers
 
             if (disables)
             {
-                sql.AppendLine($"ALTER INDEX [<each index above>] ON [{table.TableName}] REBUILD       -- also on error/cancellation");
+                sql.AppendLine(StreamIndexSql.Rebuild(table.TableName, "<each index above>") + "       -- also on error/cancellation");
                 sql.AppendLine("--   index with ROW / PAGE compression: REBUILD WITH (DATA_COMPRESSION = <the same>), a DISABLE loses it");
                 sql.AppendLine($"--   (kept meanwhile in the extended property {Services.IndexCompressionKeeper.PropertyName} of the index)");
                 sql.AppendLine("--   a rebuild that fails (duplicate key on a unique index) leaves that index disabled");
