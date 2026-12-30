@@ -19,14 +19,14 @@ namespace DBSyncTool.Services
         private readonly ConnectionSettings _connectionSettings;
         private readonly string _connectionString;
         private readonly Action<string> _logger;
-        private readonly IndexMaintenance _indexMaintenance;
+        private readonly SingleIndexRebuilder _singleIndexRebuilder;
 
         public AxDbDataService(ConnectionSettings connectionSettings, Action<string> logger)
         {
             _connectionSettings = connectionSettings;
             _connectionString = connectionSettings.BuildConnectionString(isAzure: false);
             _logger = logger;
-            _indexMaintenance = new IndexMaintenance(logger);
+            _singleIndexRebuilder = new SingleIndexRebuilder(logger);
         }
 
         /// <summary>
@@ -287,7 +287,7 @@ namespace DBSyncTool.Services
                 foreach (string index in indexes)
                 {
                     _logger($"[AxDB SQL] {StreamIndexSql.Disable(tableName, index)}");
-                    await _indexMaintenance.DisableAsync(tableName, index, connection, cancellationToken);
+                    await _singleIndexRebuilder.DisableAsync(tableName, index, connection, cancellationToken);
                     disabled.Add(index);
                 }
             }
@@ -327,7 +327,7 @@ namespace DBSyncTool.Services
                 {
                     // The rebuild is the price paid for the faster insert; it gets the full
                     // configured command timeout rather than the short DDL one.
-                    await _indexMaintenance.RebuildAsync(tableName, index, connection, _connectionSettings.CommandTimeout,
+                    await _singleIndexRebuilder.RebuildAsync(tableName, index, connection, _connectionSettings.CommandTimeout,
                         logDuration: false, dropMarker: false, CancellationToken.None);
                 }
                 catch (Exception ex)
@@ -381,7 +381,7 @@ namespace DBSyncTool.Services
             {
                 try
                 {
-                    await _indexMaintenance.RebuildAsync(table, index, connection, _connectionSettings.CommandTimeout,
+                    await _singleIndexRebuilder.RebuildAsync(table, index, connection, _connectionSettings.CommandTimeout,
                         logDuration: false, dropMarker: marked.Contains($"{table}|{index}"), cancellationToken);
                     rebuilt.Add($"{table}.{index}");
                 }
@@ -861,7 +861,7 @@ namespace DBSyncTool.Services
                 // Added before the DISABLE: an error or Stop can arrive after it took effect, and
                 // rebuilding an index that is still enabled does no harm (the table is empty)
                 toRebuild.Add(index);
-                await _indexMaintenance.DisableAsync(tableName, index.Name, connection, cancellationToken);
+                await _singleIndexRebuilder.DisableAsync(tableName, index.Name, connection, cancellationToken);
                 result.IndexesDisabled++;
             }
 
@@ -1101,7 +1101,7 @@ namespace DBSyncTool.Services
                     {
                         try
                         {
-                            await _indexMaintenance.RebuildAsync(tableName, index.Name, current, StreamIndexSql.RebuildCommandTimeoutSeconds,
+                            await _singleIndexRebuilder.RebuildAsync(tableName, index.Name, current, StreamIndexSql.RebuildCommandTimeoutSeconds,
                                 logDuration: true, dropMarker: true, CancellationToken.None);
                             result.IndexesRebuilt++;
                             break;

@@ -12,7 +12,7 @@ namespace DBSyncTool.Helpers
     /// process. A disabled index WITH the marker is a leftover of an interrupted run and is
     /// rebuilt; a disabled index WITHOUT it belongs to D365 and is never touched. The marker is
     /// dropped after a successful rebuild and kept when the rebuild fails.
-    /// Pure, shared by AxDbDataService and IndexMaintenance (runtime) and SqlPreviewBuilder (Get SQL). The DISABLE and REBUILD
+    /// Pure, shared by AxDbDataService and SingleIndexRebuilder (runtime) and SqlPreviewBuilder (Get SQL). The DISABLE and REBUILD
     /// statements are also used by the in-memory TRUNCATE route and by Rebuild Indexes.
     /// </summary>
     public static class StreamIndexSql
