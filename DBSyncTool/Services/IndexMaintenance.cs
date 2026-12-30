@@ -7,7 +7,7 @@ namespace DBSyncTool.Services
     /// <summary>
     /// Disables and rebuilds one AxDB index. Every route that disables a nonclustered rowstore index goes
     /// through this class, because SQL Server forgets the compression of a disabled index
-    /// (see <see cref="IndexCompressionKeeper"/>). Which indexes, in which order, and what happens after a
+    /// (see <see cref="IndexCompressionStore"/>). Which indexes, in which order, and what happens after a
     /// failure is decided by the caller.
     /// </summary>
     public sealed class IndexMaintenance
@@ -29,7 +29,7 @@ namespace DBSyncTool.Services
         public async Task DisableAsync(
             string tableName, string indexName, SqlConnection connection, CancellationToken cancellationToken)
         {
-            await IndexCompressionKeeper.RememberAsync(tableName, indexName, connection, ShortCommandTimeoutSeconds, cancellationToken);
+            await IndexCompressionStore.RememberAsync(tableName, indexName, connection, ShortCommandTimeoutSeconds, cancellationToken);
             await SqlExecutor.ExecuteNonQueryAsync(StreamIndexSql.Disable(tableName, indexName), connection, null,
                 ShortCommandTimeoutSeconds, cancellationToken);
         }
@@ -46,7 +46,7 @@ namespace DBSyncTool.Services
             int timeoutSeconds, bool logDuration, bool dropMarker, CancellationToken cancellationToken)
         {
             var stopwatch = Stopwatch.StartNew();
-            string sql = await IndexCompressionKeeper.GetRebuildSqlAsync(
+            string sql = await IndexCompressionStore.GetRebuildSqlAsync(
                 StreamIndexSql.Rebuild(tableName, indexName), tableName, indexName, connection, timeoutSeconds);
             if (!logDuration)
                 _logger($"[AxDB SQL] {sql}");
@@ -54,7 +54,7 @@ namespace DBSyncTool.Services
             if (logDuration)
                 _logger($"[AxDB SQL] {sql}   ({stopwatch.Elapsed.TotalSeconds:F2}s)");
 
-            await IndexCompressionKeeper.ForgetAsync(tableName, indexName, connection, ShortCommandTimeoutSeconds, _logger);
+            await IndexCompressionStore.ForgetAsync(tableName, indexName, connection, ShortCommandTimeoutSeconds, _logger);
             if (dropMarker)
                 await DropMarkerAsync(tableName, indexName, connection);
         }
