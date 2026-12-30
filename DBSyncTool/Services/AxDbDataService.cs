@@ -19,12 +19,14 @@ namespace DBSyncTool.Services
         private readonly ConnectionSettings _connectionSettings;
         private readonly string _connectionString;
         private readonly Action<string> _logger;
+        private readonly IndexMaintenance _indexMaintenance;
 
         public AxDbDataService(ConnectionSettings connectionSettings, Action<string> logger)
         {
             _connectionSettings = connectionSettings;
             _connectionString = connectionSettings.BuildConnectionString(isAzure: false);
             _logger = logger;
+            _indexMaintenance = new IndexMaintenance(logger);
         }
 
         /// <summary>
@@ -285,7 +287,7 @@ namespace DBSyncTool.Services
                 foreach (string index in indexes)
                 {
                     _logger($"[AxDB SQL] {StreamIndexSql.Disable(tableName, index)}");
-                    await DisableIndexAsync(tableName, index, connection, cancellationToken);
+                    await _indexMaintenance.DisableAsync(tableName, index, connection, cancellationToken);
                     disabled.Add(index);
                 }
             }
@@ -301,39 +303,6 @@ namespace DBSyncTool.Services
                     await TryRebuildAfterFailureAsync(tableName, disabled, connection);
                 throw;
             }
-        }
-
-        /// <summary>
-        /// Disables one nonclustered rowstore index; its compression is stored first, because the DISABLE loses it.
-        /// Used by the in-memory TRUNCATE and the STREAM route. The caller has already recorded the index as
-        /// disabled by this tool (breadcrumb file or marker).
-        /// </summary>
-        private async Task DisableIndexAsync(
-            string tableName, string indexName, SqlConnection connection, CancellationToken cancellationToken)
-        {
-            await IndexCompressionKeeper.RememberAsync(tableName, indexName, connection, TriggerCommandTimeoutSeconds, cancellationToken);
-            await ExecuteNonQueryAsync(StreamIndexSql.Disable(tableName, indexName), connection, null, cancellationToken, TriggerCommandTimeoutSeconds);
-        }
-
-        /// <summary>
-        /// Rebuilds one index with the compression <see cref="DisableIndexAsync"/> stored, then removes the stored value.
-        /// Used by the in-memory TRUNCATE and the STREAM route and by Rebuild Indexes, also for columnstore indexes
-        /// (nothing is stored for those). An error of the REBUILD propagates; the breadcrumb file or marker is left
-        /// to the caller.
-        /// </summary>
-        /// <param name="logDuration">true: log the statement after it ran, with its duration; false: log it before it runs.</param>
-        private async Task RebuildIndexAsync(string tableName, string indexName, SqlConnection connection,
-            int timeoutSeconds, bool logDuration, CancellationToken cancellationToken)
-        {
-            var stopwatch = Stopwatch.StartNew();
-            string sql = await IndexCompressionKeeper.GetRebuildSqlAsync(
-                StreamIndexSql.Rebuild(tableName, indexName), tableName, indexName, connection, timeoutSeconds);
-            if (!logDuration)
-                _logger($"[AxDB SQL] {sql}");
-            await ExecuteNonQueryAsync(sql, connection, null, cancellationToken, timeoutSeconds);
-            if (logDuration)
-                _logger($"[AxDB SQL] {sql}   ({stopwatch.Elapsed.TotalSeconds:F2}s)");
-            await IndexCompressionKeeper.ForgetAsync(tableName, indexName, connection, TriggerCommandTimeoutSeconds, _logger);
         }
 
         /// <summary>
@@ -358,8 +327,8 @@ namespace DBSyncTool.Services
                 {
                     // The rebuild is the price paid for the faster insert; it gets the full
                     // configured command timeout rather than the short DDL one.
-                    await RebuildIndexAsync(tableName, index, connection, _connectionSettings.CommandTimeout,
-                        logDuration: false, CancellationToken.None);
+                    await _indexMaintenance.RebuildAsync(tableName, index, connection, _connectionSettings.CommandTimeout,
+                        logDuration: false, dropMarker: false, CancellationToken.None);
                 }
                 catch (Exception ex)
                 {
@@ -412,24 +381,9 @@ namespace DBSyncTool.Services
             {
                 try
                 {
-                    await RebuildIndexAsync(table, index, connection, _connectionSettings.CommandTimeout,
-                        logDuration: false, cancellationToken);
+                    await _indexMaintenance.RebuildAsync(table, index, connection, _connectionSettings.CommandTimeout,
+                        logDuration: false, dropMarker: marked.Contains($"{table}|{index}"), cancellationToken);
                     rebuilt.Add($"{table}.{index}");
-
-                    // Marker-owned (STREAM / columnstore guard): drop the marker once the index is back
-                    if (marked.Contains($"{table}|{index}"))
-                    {
-                        try
-                        {
-                            await ExecuteNonQueryAsync(StreamIndexSql.DropMarker(table, index), connection, null,
-                                CancellationToken.None, TriggerCommandTimeoutSeconds);
-                        }
-                        catch (Exception dropEx)
-                        {
-                            // Harmless: a marker on an enabled index is dropped by the next STREAM run
-                            _logger($"[AxDB] {table}.{index}: rebuilt, but the marker could not be dropped - {dropEx.Message}");
-                        }
-                    }
                 }
                 catch (Exception ex)
                 {
@@ -907,7 +861,7 @@ namespace DBSyncTool.Services
                 // Added before the DISABLE: an error or Stop can arrive after it took effect, and
                 // rebuilding an index that is still enabled does no harm (the table is empty)
                 toRebuild.Add(index);
-                await DisableIndexAsync(tableName, index.Name, connection, cancellationToken);
+                await _indexMaintenance.DisableAsync(tableName, index.Name, connection, cancellationToken);
                 result.IndexesDisabled++;
             }
 
@@ -1147,18 +1101,9 @@ namespace DBSyncTool.Services
                     {
                         try
                         {
-                            await RebuildIndexAsync(tableName, index.Name, current, StreamIndexSql.RebuildCommandTimeoutSeconds,
-                                logDuration: true, CancellationToken.None);
+                            await _indexMaintenance.RebuildAsync(tableName, index.Name, current, StreamIndexSql.RebuildCommandTimeoutSeconds,
+                                logDuration: true, dropMarker: true, CancellationToken.None);
                             result.IndexesRebuilt++;
-                            try
-                            {
-                                await ExecuteNonQueryAsync(StreamIndexSql.DropMarker(tableName, index.Name), current, null, CancellationToken.None, TriggerCommandTimeoutSeconds);
-                            }
-                            catch (Exception markerEx)
-                            {
-                                // Harmless: the index is enabled; the next STREAM run removes the stale marker
-                                _logger($"[AxDB] WARNING: {tableName}: index {index.Name} rebuilt, but its marker could not be removed: {markerEx.Message}");
-                            }
                             break;
                         }
                         catch (Exception ex) when (attempt == 1 && current.State != ConnectionState.Open)
@@ -1727,15 +1672,8 @@ namespace DBSyncTool.Services
         private async Task ExecuteNonQueryAsync(string query, SqlConnection connection, SqlTransaction? transaction,
             CancellationToken cancellationToken, int? commandTimeoutOverride = null)
         {
-            using var command = new SqlCommand(query, connection, transaction);
-            command.CommandTimeout = commandTimeoutOverride ?? _connectionSettings.CommandTimeout;
-
-            // Register the token to physically abort the in-flight command (e.g. a DDL ALTER
-            // blocked on a schema lock) so Stop can interrupt it and the worker can exit.
-            using (cancellationToken.Register(() => { try { command.Cancel(); } catch { /* best-effort */ } }))
-            {
-                await command.ExecuteNonQueryAsync(cancellationToken);
-            }
+            await SqlExecutor.ExecuteNonQueryAsync(query, connection, transaction,
+                commandTimeoutOverride ?? _connectionSettings.CommandTimeout, cancellationToken);
         }
 
         /// <summary>
