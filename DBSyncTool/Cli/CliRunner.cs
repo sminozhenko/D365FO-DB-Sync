@@ -382,13 +382,13 @@ namespace DBSyncTool.Cli
 
         private async Task<(int, string, string)> RebuildIndexesAsync()
         {
-            var axDbService = new AxDbDataService(_runConfig.AxDbConnection, _log.Write);
+            var finder = new ToolDisabledIndexFinder(_runConfig.AxDbConnection);
 
             // Only the indexes this tool disabled - a D365FO database has others that are not ours
-            var disabled = await axDbService.GetOwnDisabledIndexesAsync(CancellationToken.None);
+            var disabled = await finder.FindAsync(CancellationToken.None);
             if (disabled.Count == 0)
             {
-                int foreign = (await axDbService.GetAllDisabledIndexesAsync(CancellationToken.None)).Count;
+                int foreign = await finder.CountAllDisabledAsync(CancellationToken.None);
                 string none = "No indexes are left disabled by this tool" +
                               (foreign > 0 ? $" (AxDB has {foreign} disabled index(es) this tool did not disable - left alone)" : "");
                 _log.Write(none);
@@ -396,11 +396,11 @@ namespace DBSyncTool.Cli
             }
 
             _log.Write($"Rebuilding {disabled.Count} disabled index(es)...");
-            foreach (var (table, index) in disabled)
-                _log.Write($"  disabled: {table}.{index}");
+            foreach (var index in disabled)
+                _log.Write($"  disabled: {index.TableName}.{index.IndexName}");
 
-            var rebuilt = await axDbService.RebuildOwnDisabledIndexesAsync(CancellationToken.None);
-            string message = $"Rebuilt {rebuilt.Count} index(es)";
+            int rebuilt = await new ToolDisabledIndexRebuilder(_runConfig.AxDbConnection, _log.Write).RebuildAllAsync(CancellationToken.None);
+            string message = $"Rebuilt {rebuilt} index(es)";
             _log.Write(message);
             return (ExitCodes.Success, "Success", message);
         }
@@ -415,12 +415,12 @@ namespace DBSyncTool.Cli
             {
                 // A killed load can leave indexes disabled; copying past a disabled unique index
                 // can insert duplicates, so nothing runs until they are back (same as the window)
-                var blocked = await GetOwnDisabledIndexesAsync();
+                var blocked = await FindToolDisabledIndexesAsync();
                 if (blocked.Count > 0)
                 {
                     _log.Write($"BLOCKED: {blocked.Count} index(es) left disabled by this tool - run the rebuild-indexes command first");
-                    foreach (var (table, index) in blocked)
-                        _log.Write($"  disabled: {table}.{index}");
+                    foreach (var index in blocked)
+                        _log.Write($"  disabled: {index.TableName}.{index.IndexName}");
                     return (ExitCodes.Blocked, "Blocked",
                         $"{blocked.Count} index(es) are still disabled from a load that did not finish - run: rebuild-indexes --config {_runConfig.ConfigName}");
                 }
@@ -538,18 +538,18 @@ namespace DBSyncTool.Cli
         private static bool IsFailed(TableInfo table) =>
             table.Status == TableStatus.FetchError || table.Status == TableStatus.InsertError;
 
-        private async Task<List<(string TableName, string IndexName)>> GetOwnDisabledIndexesAsync()
+        private async Task<IReadOnlyList<ToolDisabledIndex>> FindToolDisabledIndexesAsync()
         {
             try
             {
-                var axDbService = new AxDbDataService(_runConfig.AxDbConnection, _log.Write);
-                return await axDbService.GetOwnDisabledIndexesAsync(CancellationToken.None);
+                var finder = new ToolDisabledIndexFinder(_runConfig.AxDbConnection);
+                return await finder.FindAsync(CancellationToken.None);
             }
             catch (Exception ex)
             {
                 // AxDB unreachable: let the operation run and fail with its own, clearer error
                 _log.Write($"Warning: could not check for disabled indexes: {ex.Message}");
-                return new List<(string, string)>();
+                return Array.Empty<ToolDisabledIndex>();
             }
         }
 

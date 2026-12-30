@@ -228,6 +228,9 @@ By default, the system matches the last X records between AxDB and Tier2. For so
 - Disables and rebuilds one nonclustered rowstore index, keeping its compression: in-memory TRUNCATE route, STREAM route, Rebuild Indexes. Also rebuilds columnstore indexes outside a transaction
 - After a successful rebuild removes the stored compression and, when asked, the marker
 
+**ToolDisabledIndexFinder** / **ToolDisabledIndexRebuilder** (`Services/`)
+- Find the indexes this tool left disabled (breadcrumb files and marker), and rebuild them: check before a run, Rebuild Indexes
+
 **PowerShellService** (`Services/PowerShellService.cs`)
 - Runs user-specified .ps1 scripts in-process via `Microsoft.PowerShell.SDK`
 - Passes `-BackupFilePath` parameter with the resolved backup path
@@ -411,25 +414,25 @@ database normally has disabled indexes that have nothing to do with this tool (a
 **73 of them across 14 tables** before the tool had ever run). Never drive anything off a bare
 `sys.indexes.is_disabled` scan.
 
-- `GetAllDisabledIndexesAsync` - every disabled index, whoever disabled it. Informational only;
+- `ToolDisabledIndexFinder.CountAllDisabledAsync` - number of disabled indexes, whoever disabled them. Informational only;
   used to tell the user "AxDB has N disabled indexes this tool did not disable".
-- `GetOwnDisabledIndexesAsync` - the breadcrumb entries that are **still** disabled in AxDB. An
+- `ToolDisabledIndexFinder.FindAsync` - the breadcrumb entries that are **still** disabled in AxDB. An
   index we recorded but that is enabled again (rebuilt by hand, or the program died before the
   ALTER ran) drops out, and a breadcrumb with nothing left disabled is deleted as it goes.
-- `RebuildOwnDisabledIndexesAsync` - rebuilds only that set. The **Rebuild Indexes** button calls it.
+- `ToolDisabledIndexRebuilder.RebuildAllAsync` - rebuilds only that set, one index after the other. The
+  **Rebuild Indexes** button and `rebuild-indexes` call it.
 - `ExecuteOperationAsync` calls `CheckDisabledIndexesAsync` before every operation, which uses the
   owned set and **refuses to start** while any of it is still disabled - a copy run with a unique
   index disabled can insert duplicates unnoticed, after which that index can never be rebuilt.
   Driving this off the raw scan instead would block every operation on a normal AxDB.
 
-Each of the three has an overload taking a `SqlConnection` so the logic can be exercised without
-the SQL-authentication connection string. If AxDB cannot be reached the check logs a warning and
-lets the operation proceed, so the real connection error is what the user sees.
+If AxDB cannot be reached the check logs a warning and lets the operation proceed, so the real
+connection error is what the user sees.
 
 **Two ownership records, one check.** The in-memory route above records its indexes in breadcrumb
 files; the [STREAM route](#stream-mode-large-tables) and the [columnstore guard](#columnstore-guard-sql-server-bug-3624)
 record theirs in AxDB as the `DBSyncTool_DisabledForLoad` extended property on the index.
-`GetOwnDisabledIndexesAsync` returns both (marker-owned ones via `GetMarkedDisabledIndexesAsync` /
+`ToolDisabledIndexFinder.FindAsync` returns both (marker-owned ones via
 `StreamIndexSql.ListMarkedDisabledSql`: disabled + marker, `dbo` tables), so the pre-run check blocks
 on a STREAM leftover too and **Rebuild Indexes** rebuilds it and drops its marker. It therefore
 always connects to AxDB (one catalog query), not only when breadcrumb files exist. A STREAM run of
