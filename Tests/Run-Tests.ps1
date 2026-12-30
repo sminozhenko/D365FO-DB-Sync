@@ -447,6 +447,29 @@ Test 'indexes left disabled: run is blocked until rebuild-indexes' {
     Assert-RunOk $r
 }
 
+Test 'rebuild-indexes: one index fails, the others are rebuilt, a second start repairs the rest' {
+    Use-Fresh
+    Set-TestConfig
+    # left behind by killed streamed loads; I_90002RECID cannot be rebuilt because of a duplicate. The tool works
+    # in the order of the names, so there is an index before and one after it
+    Invoke-TargetSql 'CREATE INDEX I_90002ZLAST ON ZZNOROWVER (QTY)'
+    foreach ($ix in @('ZZLARGE.I_90001NAMEIDX', 'ZZNOROWVER.I_90002RECID', 'ZZNOROWVER.I_90002ZLAST')) {
+        $table, $index = $ix.Split('.')
+        Invoke-TargetSql "EXEC sys.sp_addextendedproperty @name = N'DBSyncTool_DisabledForLoad', @value = N'test', @level0type = N'SCHEMA', @level0name = N'dbo', @level1type = N'TABLE', @level1name = N'$table', @level2type = N'INDEX', @level2name = N'$index'; ALTER INDEX $index ON $table DISABLE;"
+    }
+    Invoke-TargetSql "INSERT ZZNOROWVER SELECT TOP 1 RECID, RECVERSION, PARTITION, DATAAREAID, 'DUPLICATE', QTY, MODIFIEDDATETIME, CREATEDDATETIME FROM ZZNOROWVER"
+    $r = Invoke-Tool @('rebuild-indexes') 'rebuild_one_fails'
+    Assert-Equal 4 $r.ExitCode 'exit code when an index cannot be rebuilt'
+    Assert-That ($r.Result.message -like '*1 index(es) could not be rebuilt - ZZNOROWVER.I_90002RECID:*') "the message names the failed index: $($r.Result.message)"
+    $left = (Get-TargetLeftovers | ForEach-Object { "$($_.kind) $($_.name)" } | Sort-Object) -join '; '
+    Assert-Equal 'disabled index ZZNOROWVER.I_90002RECID; marker left on index ZZNOROWVER.I_90002RECID' $left 'only the failed index is left, with its marker'
+
+    Invoke-TargetSql "DELETE ZZNOROWVER WHERE CODE = 'DUPLICATE'"
+    $r = Invoke-Tool @('rebuild-indexes') 'rebuild_second_start'
+    Assert-Equal 0 $r.ExitCode 'exit code after the duplicate is gone'
+    Assert-Clean
+}
+
 Test 'compressed indexes keep their compression after a large load' {
     function Assert-Compression([string]$When) {
         $found = Invoke-TargetSql "SELECT STRING_AGG(CONCAT(i.name COLLATE DATABASE_DEFAULT, '=', p.data_compression_desc COLLATE DATABASE_DEFAULT), ' ') WITHIN GROUP (ORDER BY i.name) FROM sys.indexes i JOIN sys.partitions p ON p.object_id = i.object_id AND p.index_id = i.index_id WHERE i.object_id = OBJECT_ID('ZZLARGE') AND i.name IN ('I_90001NAMEIDX', 'dboZZLARGESYSROWVERSION')" -Scalar

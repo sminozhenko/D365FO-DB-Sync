@@ -224,6 +224,10 @@ By default, the system matches the last X records between AxDB and Tier2. For so
 - Uses transactions with rollback on errors
 - `StreamInsertAsync`: TRUNCATE + SqlBulkCopy straight from a reader for the [STREAM route](#stream-mode-large-tables)
 
+**IndexMaintenance** (`Services/IndexMaintenance.cs`)
+- Disables and rebuilds one nonclustered rowstore index, keeping its compression: in-memory TRUNCATE route, STREAM route, Rebuild Indexes. Also rebuilds columnstore indexes outside a transaction
+- After a successful rebuild removes the stored compression and, when asked, the marker
+
 **PowerShellService** (`Services/PowerShellService.cs`)
 - Runs user-specified .ps1 scripts in-process via `Microsoft.PowerShell.SDK`
 - Passes `-BackupFilePath` parameter with the resolved backup path
@@ -369,8 +373,8 @@ Connection tab under **Execution Settings** as *Disable indexes over N records*.
 - The rebuild runs **before** `UpdateSequenceAsync`, which reads `MAX(RecId)` and wants its index back.
 - A DISABLE that fails after some indexes of the table are already off (lock timeout, an index SQL Server refuses to disable, Stop) rebuilds those before the error is reported (`DisableIndexesAsync`). The caller never receives the list in that case, so otherwise the table would keep disabled indexes and its breadcrumb would block every later run until **Rebuild Indexes** is used.
 - **ROW / PAGE compression is kept** (`Services/IndexCompressionKeeper.cs`). This route and the
-  STREAM route disable an index through `DisableIndexAsync` in `AxDbDataService`, which stores it; both and
-  Rebuild Indexes rebuild through `RebuildIndexAsync`, which restores it. Never run the DISABLE or REBUILD of a
+  STREAM route disable an index through `IndexMaintenance.DisableAsync`, which stores it; both and
+  Rebuild Indexes rebuild through `IndexMaintenance.RebuildAsync`, which restores it. Never run the DISABLE or REBUILD of a
   rowstore index directly. SQL Server forgets the compression of a disabled nonclustered index: a plain
   REBUILD brings it back uncompressed. So the compression is stored in the extended property
   `DBSyncTool_IndexCompression` of the index before the DISABLE, the REBUILD names it
