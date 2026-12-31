@@ -342,8 +342,18 @@ namespace DBSyncTool.Helpers
             sql.AppendLine($"-- progress is logged every {StreamModeRules.ProgressEveryRows:N0} rows. Row count, MIN/MAX(RecId) and MAX(SysRowVersion)");
             sql.AppendLine("-- are tracked while the rows pass. Tier2 returns 0 rows → the AxDB table stays empty");
             sql.AppendLine();
-            sql.AppendLine("-- In EVERY outcome (success, AxDB/Tier2 error, Stop - without the cancellation token, on a fresh");
-            sql.AppendLine("-- connection if the bulk copy broke the old one), one index after the other:");
+            if (config.RebuildIndexesAfterAllTables)
+            {
+                sql.AppendLine("-- After a successful load the indexes stay disabled until the last table of the run is loaded; then");
+                sql.AppendLine($"-- the indexes of up to {config.IndexRebuildWorkers} table(s) are rebuilt at the same time (MAXDOP = 1 with several tables).");
+                sql.AppendLine("-- After an AxDB/Tier2 error or Stop during this load (without the cancellation token, on a fresh");
+                sql.AppendLine("-- connection if the bulk copy broke the old one) they are rebuilt at once:");
+            }
+            else
+            {
+                sql.AppendLine("-- In EVERY outcome (success, AxDB/Tier2 error, Stop - without the cancellation token, on a fresh");
+                sql.AppendLine("-- connection if the bulk copy broke the old one), one index after the other:");
+            }
             sql.AppendLine(StreamIndexSql.Rebuild(t, "<index>") + "   -- each index disabled above (or found disabled with the marker)");
             sql.AppendLine("-- index with ROW / PAGE compression: REBUILD WITH (DATA_COMPRESSION = <the same>), a DISABLE loses it");
             sql.AppendLine($"-- (kept meanwhile in the extended property {Services.IndexCompressionStore.PropertyName} of the index)");

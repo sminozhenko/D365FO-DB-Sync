@@ -248,7 +248,7 @@ namespace DBSyncTool.Cli
             return duplicates;
         }
 
-        /// <summary>--tables, --failed-from and --workers change the run, never the stored configuration.</summary>
+        /// <summary>--tables, --failed-from, --workers and --index-workers change the run, never the stored configuration.</summary>
         private bool ApplyRunOverrides()
         {
             if (_options.Workers is int workers)
@@ -256,6 +256,7 @@ namespace DBSyncTool.Cli
                 _runConfig.ParallelWorkers = workers;
                 _log.Write($"Parallel workers for this run: {workers}");
             }
+            ApplyIndexWorkers();
 
             var tables = new List<string>(_options.Tables);
             if (_options.FailedFrom != null)
@@ -381,13 +382,17 @@ namespace DBSyncTool.Cli
             return result;
         }
 
+        private void ApplyIndexWorkers()
+        {
+            if (_options.IndexWorkers is not int indexWorkers)
+                return;
+            _runConfig.IndexRebuildWorkers = indexWorkers;
+            _log.Write($"Index workers for this run: {indexWorkers}");
+        }
+
         private async Task<(int, string, string)> RebuildIndexesAsync()
         {
-            if (_options.IndexWorkers is int indexWorkers)
-            {
-                _runConfig.IndexRebuildWorkers = indexWorkers;
-                _log.Write($"Index workers for this run: {indexWorkers}");
-            }
+            ApplyIndexWorkers();
 
             // Watches for the stop file
             _phase = "rebuild-indexes";
@@ -491,12 +496,23 @@ namespace DBSyncTool.Cli
 
             // ---- Process Tables ----
             _phase = "process";
-            if (discovered.Any(t => t.Status == TableStatus.Pending))
-                await _orchestrator.ProcessTablesAsync();
-            else
-                _log.Write("No table to process");
+            string? indexRebuildError = null;
+            try
+            {
+                if (discovered.Any(t => t.Status == TableStatus.Pending))
+                    await _orchestrator.ProcessTablesAsync();
+                else
+                    _log.Write("No table to process");
 
-            await RetryFailedTablesAsync();
+                await RetryFailedTablesAsync();
+            }
+            finally
+            {
+                _phase = "rebuild-indexes";
+                indexRebuildError = await _orchestrator.RebuildDeferredIndexesAsync(_rebuildCancellation.Token);
+            }
+            if (indexRebuildError != null)
+                return (ExitCodes.Error, "Error", indexRebuildError);
 
             // Same as the window after an operation
             _orchestrator.ClearCompletedTablesMemory();
@@ -514,7 +530,8 @@ namespace DBSyncTool.Cli
             if (_stopRequested)
             {
                 (exitCode, outcome, message) = (ExitCodes.Cancelled, "Cancelled",
-                    $"Stopped: {inserted} copied, {failed} failed/cancelled, {notProcessed} not processed");
+                    $"Stopped: {inserted} copied, {failed} failed/cancelled, {notProcessed} not processed" +
+                    (_orchestrator.HasPendingIndexRebuild ? "; indexes are still disabled - run rebuild-indexes" : ""));
             }
             else if (!allSucceeded)
             {

@@ -432,6 +432,10 @@ namespace DBSyncTool.Services
         /// from <paramref name="source"/> (a streaming Tier2 reader, never materialized) →
         /// REBUILD exactly the disabled indexes (incl. ones left disabled by an earlier crash) →
         /// enable triggers → optional sequence update.
+        /// With <paramref name="deferIndexRebuild"/> a successful load skips the REBUILD: the indexes stay
+        /// disabled with their marker, <see cref="TableInfo.IndexRebuildPending"/> is set, and
+        /// <see cref="DeferredIndexRebuilder"/> rebuilds them after the last table. A failed load still
+        /// rebuilds at once.
         /// The index rebuild and the trigger re-enable run in EVERY outcome (success, AxDB or
         /// Tier2 error, Stop) without the cancellation token, on a fresh connection when the bulk
         /// copy left the original one unusable. A failed rebuild ends the table with an
@@ -447,6 +451,7 @@ namespace DBSyncTool.Services
             TableInfo tableInfo,
             IDataReader source,
             bool updateSequence,
+            bool deferIndexRebuild,
             Action<long>? progress,
             CancellationToken cancellationToken)
         {
@@ -564,7 +569,16 @@ namespace DBSyncTool.Services
                         await connection.OpenAsync(CancellationToken.None);
                     }
 
-                    if (toRebuild.Count > 0)
+                    if (toRebuild.Count > 0 && failure == null && deferIndexRebuild)
+                    {
+                        // Set before anything else can fail: the end of the run must not miss these indexes
+                        tableInfo.IndexRebuildPending = true;
+                        tableInfo.DuplicateCheckByIndex = toRebuild
+                            .Where(i => i.IsUnique && !string.IsNullOrEmpty(i.KeyColumns))
+                            .ToDictionary(i => i.Name, i => StreamIndexSql.DuplicateCheck(t, i.KeyColumns), StringComparer.OrdinalIgnoreCase);
+                        _logger($"[AxDB] {t}: {toRebuild.Count} index(es) stay disabled until the last table is loaded");
+                    }
+                    else if (toRebuild.Count > 0)
                     {
                         if (failure != null)
                             _logger($"[AxDB] {t}: rebuilding {toRebuild.Count} disabled indexes after cancel/failure");
@@ -594,7 +608,11 @@ namespace DBSyncTool.Services
                 }
 
                 if (updateSequence)
-                    await UpdateSequenceAsync(tableInfo, connection, null, cancellationToken);
+                {
+                    // The table holds exactly the streamed rows; without its indexes MAX(RecId) would scan it
+                    long? streamedMaxRecId = (source as StreamingDataReader)?.MaxRecId;
+                    await UpdateSequenceAsync(tableInfo, connection, null, cancellationToken, streamedMaxRecId);
+                }
 
                 insertStopwatch.Stop();
                 tableInfo.InsertTimeSeconds = (decimal)insertStopwatch.Elapsed.TotalSeconds;
@@ -1459,21 +1477,25 @@ namespace DBSyncTool.Services
         /// <summary>
         /// Updates the sequence for a table if needed
         /// </summary>
-        private async Task UpdateSequenceAsync(TableInfo tableInfo, SqlConnection connection, SqlTransaction? transaction, CancellationToken cancellationToken)
+        /// <param name="knownMaxRecId">Highest RecId of the table when the caller knows it, otherwise it is read from the table.</param>
+        private async Task UpdateSequenceAsync(TableInfo tableInfo, SqlConnection connection, SqlTransaction? transaction,
+            CancellationToken cancellationToken, long? knownMaxRecId = null)
         {
-            // Get max RecId from the table
-            string maxRecIdQuery = $"SELECT MAX(RecId) FROM [{tableInfo.TableName}]";
-            using var command1 = new SqlCommand(maxRecIdQuery, connection, transaction);
-            command1.CommandTimeout = _connectionSettings.CommandTimeout;
-            var maxRecIdResult = await command1.ExecuteScalarAsync(cancellationToken);
-
-            if (maxRecIdResult == null || maxRecIdResult == DBNull.Value)
+            if (knownMaxRecId is not long maxRecId)
             {
-                _logger($"[AxDB] {tableInfo.TableName}: No records found, skipping sequence update");
-                return;
-            }
+                string maxRecIdQuery = $"SELECT MAX(RecId) FROM [{tableInfo.TableName}]";
+                using var command1 = new SqlCommand(maxRecIdQuery, connection, transaction);
+                command1.CommandTimeout = _connectionSettings.CommandTimeout;
+                var maxRecIdResult = await command1.ExecuteScalarAsync(cancellationToken);
 
-            long maxRecId = Convert.ToInt64(maxRecIdResult);
+                if (maxRecIdResult == null || maxRecIdResult == DBNull.Value)
+                {
+                    _logger($"[AxDB] {tableInfo.TableName}: No records found, skipping sequence update");
+                    return;
+                }
+
+                maxRecId = Convert.ToInt64(maxRecIdResult);
+            }
 
             // Get current sequence value (use AxDB TableId for local sequences)
             string sequenceName = $"SEQ_{tableInfo.AxDbTableId}";
@@ -2087,12 +2109,15 @@ namespace DBSyncTool.Services
             string tableName,
             SqlConnection connection,
             SqlTransaction? transaction,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            bool scansTable = false)
         {
             string sql = $"SELECT MAX(SysRowVersion) FROM [{tableName}]";
 
             using var command = new SqlCommand(sql, connection, transaction);
-            command.CommandTimeout = _connectionSettings.CommandTimeout;
+            command.CommandTimeout = scansTable
+                ? StreamIndexSql.LongCommandTimeoutSeconds(_connectionSettings.CommandTimeout)
+                : _connectionSettings.CommandTimeout;
 
             using (cancellationToken.Register(() => { try { command.Cancel(); } catch { /* best-effort */ } }))
             {

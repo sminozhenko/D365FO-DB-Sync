@@ -21,6 +21,7 @@ namespace DBSyncTool
         // (the auto-stop on first failure cancels the same token, but does not set this flag).
         private const int MaxAutoRetries = 3;
         private bool _userStopRequested = false;
+        private CancellationTokenSource _operationCancellation = new();  // cancelled by Stop, one per operation
 
         // Tables whose Copy strategy changed and whose saved values must stay cleared until
         // the new strategy is actually applied (Discover Tables / Process Selected). Processing
@@ -340,6 +341,8 @@ namespace DBSyncTool
             nudParallelWorkers.Value = _currentConfig.ParallelWorkers;
             nudDisableIndexesThreshold.Value = Math.Max(0,
                 Math.Min(nudDisableIndexesThreshold.Maximum, _currentConfig.DisableIndexesThreshold));
+            chkRebuildIndexesAfterAllTables.Checked = _currentConfig.RebuildIndexesAfterAllTables;
+            nudIndexRebuildWorkers.Value = _currentConfig.IndexRebuildWorkers;
 
             txtSystemExcludedTables.Text = _currentConfig.SystemExcludedTables;
             chkShowExcludedTables.Checked = _currentConfig.ShowExcludedTables;
@@ -429,6 +432,8 @@ namespace DBSyncTool
 
             _currentConfig.ParallelWorkers = (int)nudParallelWorkers.Value;
             _currentConfig.DisableIndexesThreshold = (int)nudDisableIndexesThreshold.Value;
+            _currentConfig.RebuildIndexesAfterAllTables = chkRebuildIndexesAfterAllTables.Checked;
+            _currentConfig.IndexRebuildWorkers = (int)nudIndexRebuildWorkers.Value;
 
             _currentConfig.SystemExcludedTables = txtSystemExcludedTables.Text;
             _currentConfig.ShowExcludedTables = chkShowExcludedTables.Checked;
@@ -943,6 +948,7 @@ namespace DBSyncTool
                 var indexRebuildResult = await Task.Run(() => toolDisabledIndexRebuilder.RebuildAllAsync(CancellationToken.None));
                 if (indexRebuildResult.Failures.Count > 0)
                     throw new InvalidOperationException(indexRebuildResult.FailureText);
+                _orchestrator?.ClearPendingIndexRebuild();
                 int rebuilt = indexRebuildResult.Rebuilt;
                 Log($"Rebuilt {rebuilt} index(es)");
                 MessageBox.Show($"Rebuilt {rebuilt} index(es).", "Rebuild Indexes",
@@ -1132,6 +1138,7 @@ namespace DBSyncTool
             // ("Cancelled") just like after the auto-stop on first failure, so this flag is
             // what keeps "Auto retry failed" from restarting the run
             _userStopRequested = true;
+            _operationCancellation.Cancel();
             _orchestrator?.Stop();
             Log("Stop requested by user");
         }
@@ -1883,6 +1890,7 @@ namespace DBSyncTool
             {
                 _isExecuting = true;
                 _userStopRequested = false;
+                _operationCancellation = new CancellationTokenSource();
                 _timestampsUpdatedDuringExecution = false;  // Reset flag before execution
 
                 // Save config from UI before every operation
@@ -1897,13 +1905,24 @@ namespace DBSyncTool
                 UpdateButtonStates();
                 _updateTimer.Start();
 
-                await Task.Run(operation);
-
-                // Still inside the operation: buttons stay disabled, Stop stays enabled
-                if (autoRetryFailed && chkAutoRetryFailed.Checked)
+                string? indexRebuildError = null;
+                try
                 {
-                    await AutoRetryFailedTablesAsync();
+                    await Task.Run(operation);
+
+                    // Still inside the operation: buttons stay disabled, Stop stays enabled
+                    if (autoRetryFailed && chkAutoRetryFailed.Checked)
+                    {
+                        await AutoRetryFailedTablesAsync();
+                    }
                 }
+                finally
+                {
+                    if (_orchestrator is { } orchestrator)
+                        indexRebuildError = await Task.Run(() => orchestrator.RebuildDeferredIndexesAsync(_operationCancellation.Token));
+                }
+                if (indexRebuildError != null)
+                    MessageBox.Show(indexRebuildError, "Rebuild Indexes", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             catch (Exception ex)
             {
@@ -1925,7 +1944,7 @@ namespace DBSyncTool
                     _orchestrator.ClearCompletedTablesMemory();
 
                     var tables = _orchestrator.GetTables();
-                    bool allSucceeded = tables.Count > 0 &&
+                    bool allSucceeded = tables.Count > 0 && !_orchestrator.HasPendingIndexRebuild &&
                         tables.All(t => t.Status == TableStatus.Inserted || t.Status == TableStatus.Excluded);
 
                     // Auto-execute post-transfer actions if master toggle is enabled
