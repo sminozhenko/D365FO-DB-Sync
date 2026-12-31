@@ -110,6 +110,7 @@ Two steps required to access Tier2 database:
 CREATE USER [myDBReader] WITH PASSWORD = 'YOUR_SECURE_PASSWORD_HERE';
 EXEC sp_addrolemember N'db_datareader', N'myDBReader';
 GRANT VIEW DATABASE PERFORMANCE STATE TO [myDBReader];
+GRANT VIEW DEFINITION TO [myDBReader]; -- to read the values of the shared sequences
 ```
 
 **Unified environments** (managed in the Power Platform admin center, no LCS page): enter the environment's Dataverse **Environment URL** on the Connection tab and click **Request JIT** — see [Request JIT](#request-jit-unified-environments).
@@ -228,6 +229,9 @@ By default, the system matches the last X records between AxDB and Tier2. For so
 - Disables and rebuilds one nonclustered rowstore index, keeping its compression: in-memory TRUNCATE route, STREAM route, Rebuild Indexes. Also rebuilds columnstore indexes outside a transaction
 - After a successful rebuild removes the stored compression and, when asked, the marker
 
+**SharedSequenceRaiser** (`Services/`)
+- Raises the sequences several tables share above their Tier2 value, after the last table
+
 **ToolDisabledIndexFinder** / **ToolDisabledIndexRebuilder** (`Services/`)
 - Find the indexes this tool left disabled (breadcrumb files and marker), and rebuild them: check before a run, Rebuild Indexes
 - `IndexRebuildQueue` hands whole tables to the workers of the rebuilder
@@ -344,6 +348,16 @@ The in-memory routes load the whole fetch into a DataTable (`TableInfo.CachedDat
 - An index that cannot be rebuilt turns its table into InsertError, although all rows are loaded: the error says so and names the query for the duplicates. Post-transfer actions do not run.
 - JIT credentials are only renewed between tables (`NextTableAsync`), not during this rebuild: if the AxDB credentials expire in it, new connections fail and the remaining indexes are reported; Rebuild Indexes finishes the work.
 - After Stop, before or during the rebuild, the tables stay Inserted and `HasPendingIndexRebuild` stays true: no post-transfer actions, exit code 130, and the next run is blocked until Rebuild Indexes.
+
+### Shared Sequences After the Last Table
+
+Several tables share sequences such as `SEQ_TRANSID` and `SEQ_DBLOG`. The copied rows hold numbers Tier2 handed out, so an AxDB sequence below the Tier2 value hands them out again and posting fails with "The record already exists". `SharedSequenceRaiser` raises every AxDB sequence that is not above its Tier2 value to that value + 1,000,000.
+
+- Shared = every sequence not named `SEQ_<digits>` that exists in both databases (schema + name), counts upwards and fits `bigint`. Never lowered, never created. No room below the maximum: a warning.
+- `CopyOrchestrator.RaiseSharedSequencesAsync` runs once per operation, after every retry and **before** `RebuildDeferredIndexesAsync`: it needs Tier2, whose access can end during the rebuild. Called by `ExecuteOperationAsync` and `CopyAsync` in the same `finally`, so also after a failed or stopped run. It has its own time limit, because the token of the run is cancelled after a stop. A failed Tier2 read is repeated once: the tables are already copied, one lost connection must not fail the run.
+- `HasPendingSharedSequenceRaise` is set when a table becomes Inserted and cleared after success. Table statuses cannot answer this: they survive from one operation to the next.
+- An error blocks the post-transfer actions; on the command line it gives exit code 4, unless failed tables or a stop already set another one.
+- `sys.sequences` lists only what the login may see: `db_datareader` alone sees nothing. That is a warning in the log and in the `message` of `result.json`, not an error.
 
 ### Re-applying Settings on Process Tables
 
