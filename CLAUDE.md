@@ -351,13 +351,13 @@ The in-memory routes load the whole fetch into a DataTable (`TableInfo.CachedDat
 
 ### Shared Sequences After the Last Table
 
-Several tables share sequences such as `SEQ_TRANSID` and `SEQ_DBLOG`. The copied rows hold numbers Tier2 handed out, so an AxDB sequence below the Tier2 value hands them out again and posting fails with "The record already exists". `SharedSequenceRaiser` raises every AxDB sequence that is not above its Tier2 value to that value + 1,000,000.
+Several tables share sequences such as `SEQ_TRANSID` and `SEQ_DBLOG`. The copied rows hold numbers Tier2 handed out, so an AxDB sequence below the Tier2 value hands them out again and posting fails with "The record already exists". `SharedSequenceRaiser` raises every AxDB sequence that is not above its Tier2 value to that value + 1, so it continues after the higher of the two.
 
 - Shared = every sequence not named `SEQ_<digits>` that exists in both databases (schema + name), counts upwards and fits `bigint`. Never lowered, never created. No room below the maximum: a warning.
-- `CopyOrchestrator.RaiseSharedSequencesAsync` runs once per operation, after every retry and **before** `RebuildDeferredIndexesAsync`: it needs Tier2, whose access can end during the rebuild. Called by `ExecuteOperationAsync` and `CopyAsync` in the same `finally`, so also after a failed or stopped run. It has its own time limit, because the token of the run is cancelled after a stop. A failed Tier2 read is repeated once: the tables are already copied, one lost connection must not fail the run.
-- `HasPendingSharedSequenceRaise` is set when a table becomes Inserted and cleared after success. Table statuses cannot answer this: they survive from one operation to the next.
-- An error blocks the post-transfer actions; on the command line it gives exit code 4, unless failed tables or a stop already set another one.
-- `sys.sequences` lists only what the login may see: `db_datareader` alone sees nothing. That is a warning in the log and in the `message` of `result.json`, not an error.
+- `CopyOrchestrator.RaiseSharedSequencesAsync` runs once per operation, after every retry and **before** `RebuildDeferredIndexesAsync`: it needs Tier2, whose access can end during the rebuild. Called by `ExecuteOperationAsync` and `CopyAsync` in the same `finally`, so also after a failed or stopped run. It has its own time limit, because the token of the run is cancelled after a stop. A failed Tier2 read is repeated once.
+- `HasPendingSharedSequenceRaise` is set when a table becomes Inserted and stays set only when a sequence could not be raised. Table statuses cannot answer this: they survive from one operation to the next.
+- Sequences that cannot be read (no permission, lost connection, time limit) are only a warning in the log: the copy itself worked. `sys.sequences` lists only what the login may see, `db_datareader` alone sees nothing.
+- A sequence that was read but cannot be raised is an error: it blocks the post-transfer actions; on the command line it gives exit code 4, unless failed tables or a stop already set another one.
 
 ### Re-applying Settings on Process Tables
 

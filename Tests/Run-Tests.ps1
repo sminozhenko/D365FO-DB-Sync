@@ -388,7 +388,7 @@ Test 'shared sequences are raised above the source after the last table' {
     Invoke-SourceSql @'
 CREATE SEQUENCE SEQ_TRANSID AS bigint START WITH 5000; CREATE SEQUENCE SEQ_DBLOG AS int START WITH 100;
 CREATE SEQUENCE SEQ_SESSIONS AS int START WITH 700; CREATE SEQUENCE WORKFLOWTRACKINGTABLESEQUENCE AS bigint START WITH 670000000533603853;
-CREATE SEQUENCE ZZSEQ_NOROOM AS int START WITH 2147483000; CREATE SEQUENCE ZZSEQ_SOURCEONLY AS bigint START WITH 9; CREATE SEQUENCE SEQ_12345 AS bigint START WITH 9000;
+CREATE SEQUENCE ZZSEQ_NOROOM AS bigint START WITH 3000000000; CREATE SEQUENCE ZZSEQ_SOURCEONLY AS bigint START WITH 9; CREATE SEQUENCE SEQ_12345 AS bigint START WITH 9000;
 '@
     Invoke-TargetSql @'
 CREATE SEQUENCE SEQ_TRANSID AS bigint START WITH 100; CREATE SEQUENCE SEQ_DBLOG AS int START WITH 5000;
@@ -396,10 +396,10 @@ CREATE SEQUENCE SEQ_SESSIONS AS int START WITH 700; CREATE SEQUENCE WORKFLOWTRAC
 CREATE SEQUENCE ZZSEQ_NOROOM AS int START WITH 8; CREATE SEQUENCE ZZSEQ_TARGETONLY AS bigint START WITH 9; CREATE SEQUENCE SEQ_12345 AS bigint START WITH 5;
 '@
     $expected = [ordered]@{
-        SEQ_TRANSID = 1005000; WORKFLOWTRACKINGTABLESEQUENCE = 670000000534603853   # lower than the source
-        SEQ_SESSIONS = 1000700        # equal: the next number is the same one
+        SEQ_TRANSID = 5001; WORKFLOWTRACKINGTABLESEQUENCE = 670000000533603854   # lower than the source
+        SEQ_SESSIONS = 701            # equal: the next number is the same one
         SEQ_DBLOG = 5000              # higher: never lowered
-        ZZSEQ_NOROOM = 8              # int, no room for the gap
+        ZZSEQ_NOROOM = 8              # int, the source value is above its maximum
         ZZSEQ_TARGETONLY = 9; SEQ_12345 = 5   # not in the source; a record ID sequence
     }
     Set-TestConfig
@@ -407,7 +407,7 @@ CREATE SEQUENCE ZZSEQ_NOROOM AS int START WITH 8; CREATE SEQUENCE ZZSEQ_TARGETON
         $r = Invoke-Tool @('run', '--tables', 'ZZSMALL') "shared_sequences_$run"
         Assert-RunOk $r -Tables ZZSMALL
         foreach ($name in $expected.Keys) { Assert-Equal $expected[$name] (Get-SequenceValue $name) "$name after the $run run" }
-        Assert-That ($r.Result.message -like '*warning: ZZSEQ_NOROOM is too low*') "the sequence without room is reported: $($r.Result.message)"
+        Assert-LogContains $r 'WARNING: ZZSEQ_NOROOM is too low' 'the sequence without room'
     }
 }
 
@@ -422,7 +422,7 @@ Test 'shared sequences: failed table, failed raise, source login without the per
     Set-TestConfig
     $r = Invoke-Tool @('run', '--tables', 'ZZSMALL') 'sequences_not_visible'
     Assert-RunOk $r -Tables ZZSMALL
-    Assert-That ($r.Result.message -like '*sees no shared sequences*SEQ_DBLOG, SEQ_TRANSID*') "the missing permission is reported: $($r.Result.message)"
+    Assert-LogContains $r 'WARNING: The login sees no shared sequences.*SEQ_DBLOG, SEQ_TRANSID' 'the missing permission'
     Assert-Equal 100 (Get-SequenceValue SEQ_TRANSID) 'SEQ_TRANSID without a source value'
     Invoke-SourceSql "GRANT VIEW DEFINITION TO [$($ctx.Login)]"
 
@@ -432,7 +432,7 @@ Test 'shared sequences: failed table, failed raise, source login without the per
     $r = Invoke-Tool @('run', '--tables', 'ZZLARGE,ZZSMALL', '--post-actions') 'sequence_refused'
     Assert-Equal 4 $r.ExitCode 'exit code when a sequence cannot be raised'
     Assert-That ($r.Result.message -like '*SEQ_TRANSID: *refused by the test*') "the error names the sequence: $($r.Result.message)"
-    Assert-Equal 1006000 (Get-SequenceValue SEQ_DBLOG) 'the other sequence is raised'
+    Assert-Equal 6001 (Get-SequenceValue SEQ_DBLOG) 'the other sequence is raised'
     Assert-LogContains $r 'Rebuilt \d+ index\(es\) after the load' 'the indexes are rebuilt all the same'
     Assert-Equal 0 (Invoke-TargetSql "SELECT COUNT(*) FROM ZZSMALL WHERE TXT = 'post-transfer'" -Scalar) 'no post-transfer action'
     Assert-Clean
@@ -442,7 +442,39 @@ Test 'shared sequences: failed table, failed raise, source login without the per
     Set-TestConfig
     $r = Invoke-Tool @('run', '--tables', 'ZZNOROWVER,ZZSMALL', '--max-failures', '10') 'sequences_failed_table'
     Assert-Equal 1 $r.ExitCode 'exit code with a failed table'
-    Assert-Equal 1005000 (Get-SequenceValue SEQ_TRANSID) 'SEQ_TRANSID after a run with a failed table'
+    Assert-Equal 5001 (Get-SequenceValue SEQ_TRANSID) 'SEQ_TRANSID after a run with a failed table'
+}
+
+Test 'shared sequences: source lost after the last table' {
+    Use-Fresh
+    $script:SourceDirty = $true
+    Invoke-SourceSql 'CREATE SEQUENCE SEQ_TRANSID AS bigint START WITH 5000'; Invoke-TargetSql 'CREATE SEQUENCE SEQ_TRANSID AS bigint START WITH 100'
+    Set-TestConfig -Set @{ truncateAllTables = $true; executePostTransferActions = $true; executePostTransferAuto = $true; postTransferSqlScripts = "UPDATE ZZSMALL SET TXT = 'post-transfer' WHERE RECID = $($base + 1)" }
+    foreach ($comesBack in $false, $true) {
+        $when = if ($comesBack) { 'back for the second try' } else { 'gone' }
+        # ZZSMALL is read from the source, its load is held in the target until the source is offline
+        $lock = Open-TestTransaction $ctx.Target 'SELECT TOP 1 RECID FROM ZZSMALL WITH (TABLOCKX, HOLDLOCK)'
+        try {
+            $run = Start-ToolInBackground @('run', '--tables', 'ZZSMALL', '--post-actions') "source_lost_$comesBack"
+            Assert-That (Wait-ForBlockedSession $lock) 'the load of ZZSMALL waits'
+            Invoke-TestSql -NonQuery -Query "ALTER DATABASE [$($ctx.Source)] SET OFFLINE WITH ROLLBACK IMMEDIATE" | Out-Null
+            Close-TestTransaction $lock; $lock = $null
+            if ($comesBack) {
+                $logFile = Join-Path $run.Dir 'run.log'; $sw = [Diagnostics.Stopwatch]::StartNew()
+                while (-not (Select-String -Path $logFile -SimpleMatch 'retrying once' -Quiet) -and $sw.Elapsed.TotalSeconds -lt 60) { Start-Sleep -Milliseconds 100 }
+                Invoke-TestSql -NonQuery -Query "ALTER DATABASE [$($ctx.Source)] SET ONLINE" | Out-Null
+            }
+            $r = Complete-BackgroundTool $run
+        } finally {
+            if ($lock) { Close-TestTransaction $lock }
+            Invoke-TestSql -NonQuery -Query "ALTER DATABASE [$($ctx.Source)] SET ONLINE" | Out-Null
+        }
+        Assert-Equal 0 $r.ExitCode "exit code, source $when"
+        Assert-LogContains $r 'retrying once in 5s' "second try, source $when"
+        if (-not $comesBack) { Assert-LogContains $r 'WARNING: The shared sequences could not be read' 'warning when the source is gone' }
+        Assert-Equal $(if ($comesBack) { 5001 } else { 100 }) (Get-SequenceValue SEQ_TRANSID) "SEQ_TRANSID, source $when"
+        Assert-Equal 1 (Invoke-TargetSql "SELECT COUNT(*) FROM ZZSMALL WHERE TXT = 'post-transfer'" -Scalar) "post-transfer action, source $when"
+    }
 }
 
 # =====================================================================================
@@ -738,7 +770,7 @@ Test 'stop before and during the rebuild after the last table' {
             $r = Complete-BackgroundTool $run 60
         } finally { if ($lock) { Close-TestTransaction $lock }; if ($lockLarge) { Close-TestTransaction $lockLarge } }
         Assert-Equal 130 $r.ExitCode "exit code, stopped $when the rebuild"
-        Assert-Equal 1005000 (Get-SequenceValue SEQ_TRANSID) "shared sequence raised for the loaded table, stopped $when the rebuild"
+        Assert-Equal 5001 (Get-SequenceValue SEQ_TRANSID) "shared sequence raised for the loaded table, stopped $when the rebuild"
         Assert-That ($r.Result.message -like '*indexes are still disabled - run rebuild-indexes') "message, stopped $when the rebuild: $($r.Result.message)"
         Assert-Equal 'Inserted' (Get-TableResult $r ZZLARGE).status 'ZZLARGE is loaded and is not loaded again'
         Assert-Equal 4 @(Get-TargetLeftovers).Count 'both indexes of ZZLARGE disabled, with their marker'

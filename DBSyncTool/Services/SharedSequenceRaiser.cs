@@ -5,10 +5,6 @@ using Microsoft.Data.SqlClient;
 
 namespace DBSyncTool.Services
 {
-    /// <param name="Errors">Sequences that could not be raised; empty when all is well.</param>
-    /// <param name="Warning">Set when a sequence could not be compared or has no room left.</param>
-    public sealed record SharedSequenceResult(IReadOnlyList<string> Errors, string? Warning);
-
     /// <summary>
     /// Raises the AxDB sequences that several tables share (SEQ_TRANSID, SEQ_DBLOG, ...) above their Tier2
     /// value. The copied rows hold numbers Tier2 has handed out, so a lower AxDB sequence hands them out again.
@@ -16,9 +12,6 @@ namespace DBSyncTool.Services
     /// </summary>
     public sealed class SharedSequenceRaiser
     {
-        /// <summary>Distance to the Tier2 value, which keeps growing until the next copy.</summary>
-        public const long SharedSequenceGap = 1_000_000;
-
         // Catalog queries and ALTER SEQUENCE; the limit is for waiting on a lock of another session.
         private const int CommandTimeoutSeconds = 30;
 
@@ -55,15 +48,16 @@ namespace DBSyncTool.Services
 
         /// <summary>
         /// Call it after the last table: only then is the Tier2 value above every number in the copied rows.
-        /// Never lowers a sequence. Throws when one of the databases cannot be read.
+        /// Never lowers a sequence. Returns the sequences that could not be raised, with the reason.
+        /// Throws only when the sequences of one of the databases cannot be read.
         /// </summary>
-        public async Task<SharedSequenceResult> RaiseAsync(CancellationToken cancellationToken)
+        public async Task<IReadOnlyList<string>> RaiseAsync(CancellationToken cancellationToken)
         {
             using var axDbConnection = new SqlConnection(_axDbConnectionString);
             await axDbConnection.OpenAsync(cancellationToken);
             var axDbSequences = await ReadSharedSequencesAsync(axDbConnection, cancellationToken);
             if (axDbSequences.Count == 0)
-                return new SharedSequenceResult([], null);
+                return [];
 
             var tier2Sequences = (await ReadTier2SequencesAsync(cancellationToken))
                 .ToDictionary(s => s.Key, StringComparer.OrdinalIgnoreCase);
@@ -71,16 +65,14 @@ namespace DBSyncTool.Services
             // sys.sequences lists only what the login may see, db_datareader alone sees nothing
             if (tier2Sequences.Count == 0)
             {
-                string notVisible = "The Tier2 login sees no shared sequences (it needs VIEW DEFINITION): " +
-                                    $"{string.Join(", ", axDbSequences.Select(s => s.SequenceName))} were not compared and can be too low";
-                _logger($"[AxDB] WARNING: {notVisible}");
-                return new SharedSequenceResult([], notVisible);
+                _logger("[Tier2] WARNING: The login sees no shared sequences (it needs VIEW DEFINITION): " +
+                        $"{string.Join(", ", axDbSequences.Select(s => s.SequenceName))} were not compared and can be too low");
+                return [];
             }
 
             int compared = 0;
             int raised = 0;
             var errors = new List<string>();
-            var warnings = new List<string>();
             foreach (var axDbSequence in axDbSequences)
             {
                 if (!tier2Sequences.TryGetValue(axDbSequence.Key, out var tier2Sequence))
@@ -90,23 +82,22 @@ namespace DBSyncTool.Services
                 if (axDbSequence.CurrentValue > tier2Sequence.CurrentValue)
                     continue;
 
-                if (tier2Sequence.CurrentValue > axDbSequence.MaximumValue - SharedSequenceGap)
+                if (tier2Sequence.CurrentValue >= axDbSequence.MaximumValue)
                 {
-                    string noRoom = $"{axDbSequence.SequenceName} is too low ({axDbSequence.CurrentValue}, Tier2 {tier2Sequence.CurrentValue}) " +
-                                    $"but was not raised: its maximum is {axDbSequence.MaximumValue}";
-                    _logger($"[AxDB] WARNING: {noRoom}");
-                    warnings.Add(noRoom);
+                    _logger($"[AxDB] WARNING: {axDbSequence.SequenceName} is too low ({axDbSequence.CurrentValue}, Tier2 {tier2Sequence.CurrentValue}) " +
+                            $"but was not raised: its maximum is {axDbSequence.MaximumValue}");
                     continue;
                 }
 
-                long newValue = tier2Sequence.CurrentValue + SharedSequenceGap;
+                // RESTART WITH sets the next number, and Tier2 has already used its current one
+                long newValue = tier2Sequence.CurrentValue + 1;
                 try
                 {
                     await RestartSequenceAsync(axDbSequence, newValue, axDbConnection, cancellationToken);
                     raised++;
                     _logger($"[AxDB] {axDbSequence.SequenceName}: raised from {axDbSequence.CurrentValue} to {newValue} (Tier2 {tier2Sequence.CurrentValue})");
                 }
-                catch (SqlException ex) when (!cancellationToken.IsCancellationRequested)
+                catch (Exception ex)
                 {
                     _logger($"[AxDB] ERROR: {axDbSequence.SequenceName}: {ex.Message}");
                     errors.Add($"{axDbSequence.SequenceName}: {ex.Message}");
@@ -114,10 +105,10 @@ namespace DBSyncTool.Services
             }
 
             _logger($"[AxDB] Shared sequences: {compared} compared with Tier2, {raised} raised");
-            return new SharedSequenceResult(errors, warnings.Count > 0 ? string.Join("; ", warnings) : null);
+            return errors;
         }
 
-        /// <summary>One retry: the tables are already copied, a single lost connection must not fail the run.</summary>
+        /// <summary>One retry, so that a single lost connection does not leave the sequences too low.</summary>
         private async Task<List<SharedSequence>> ReadTier2SequencesAsync(CancellationToken cancellationToken)
         {
             for (int attempt = 1; ; attempt++)

@@ -514,12 +514,7 @@ namespace DBSyncTool.Cli
                 _phase = "rebuild-indexes";
                 indexRebuildError = await _orchestrator.RebuildDeferredIndexesAsync(_rebuildCancellation.Token);
             }
-            string sharedSequenceNote = (sharedSequenceError, _orchestrator.SharedSequenceWarning) switch
-            {
-                ({ } error, _) => $"; {error}",
-                (_, { } warning) => $"; warning: {warning}",
-                _ => ""
-            };
+            string sharedSequenceNote = sharedSequenceError == null ? "" : $"; {sharedSequenceError}";
             if (indexRebuildError != null)
                 return (ExitCodes.Error, "Error", indexRebuildError + sharedSequenceNote);
 
