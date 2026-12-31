@@ -46,13 +46,7 @@ namespace DBSyncTool.Services
         {
             using var connection = new SqlConnection(_connectionString);
             await connection.OpenAsync(cancellationToken);
-            return await FindAsync(connection, cancellationToken);
-        }
 
-        /// <inheritdoc cref="FindAsync(CancellationToken)"/>
-        internal async Task<IReadOnlyList<ToolDisabledIndex>> FindAsync(
-            SqlConnection connection, CancellationToken cancellationToken)
-        {
             var found = new List<ToolDisabledIndex>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var (table, index) in await ReadIndexesAsync(StreamIndexSql.ListMarkedDisabledSql, connection, cancellationToken))

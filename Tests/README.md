@@ -71,7 +71,7 @@ own `Config` folder. The names are fixed, so start only one test run at a time o
 - System tables, including a missing table and differing columns
 - full reload of the columnstore / change-tracked / foreign-key / trigger tables, sequence update
 - a failing table: auto-stop, `--max-failures`, `--retry-failed`, `--failed-from`
-- stop file, a run blocked by indexes left disabled, `rebuild-indexes` (also when one index fails; an index disabled by somebody else is left alone)
+- stop file, a run blocked by indexes left disabled, `rebuild-indexes` (also when one index fails or the connection is lost; an index disabled by somebody else is left alone)
 - saved-timestamp consistency: a row changed in the source while its table is copied, and a source
   transaction still open during the copy - the next incremental run must pick both up
 - a source connection killed in the middle of a streamed copy
