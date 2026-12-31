@@ -39,10 +39,14 @@ namespace DBSyncTool.Models
         // The indexes are rebuilt straight after the insert. 0 switches the optimization off.
         public int DisableIndexesThreshold { get; set; } = 50000;
 
-        // Tables whose indexes Rebuild Indexes rebuilds at the same time. Limited here, because the value
-        // is typed into the configuration file by hand.
+        // STREAM loads leave their indexes disabled, and all of them are rebuilt after the last table:
+        // Tier2 is needed for a shorter time. False: each table rebuilds its indexes right after its load.
+        public bool RebuildIndexesAfterAllTables { get; set; } = true;
+
+        // Tables whose indexes are rebuilt at the same time, at the end of a run and by Rebuild Indexes.
+        // Limited here, because the value can also be typed into the configuration file by hand.
         public const int MaxIndexRebuildWorkers = 16;
-        private int _indexRebuildWorkers = 1;
+        private int _indexRebuildWorkers = 4;
         public int IndexRebuildWorkers
         {
             get => _indexRebuildWorkers;

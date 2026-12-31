@@ -38,9 +38,9 @@ OPTIONS
                           actions enabled in the configuration (SQL scripts, backup,
                           PowerShell). Without this option they are never executed.
   --workers <n>           Parallel workers for this run (1-50). Not saved.
-  --index-workers <n>     rebuild-indexes: rebuild the indexes of n tables at the same time (1-16,
-                          default: ""indexRebuildWorkers"" in the configuration file, else 1). With
-                          several tables at the same time each rebuild uses one thread. Not saved.
+  --index-workers <n>     run, rebuild-indexes: rebuild the indexes of n tables at the same time
+                          (1-16, default: Index Workers of the configuration). With several
+                          tables at the same time each rebuild uses one thread. Not saved.
   --no-save               Do not write saved values (timestamps, MaxRecIds) back to the
                           configuration file
   --out, -o <dir>         Output folder (default: Logs\<config>_<yyyyMMdd_HHmmss> next to the
@@ -53,8 +53,10 @@ OUTPUT (in the output folder)
                    row counts, timings, error. Failed tables also carry their log lines.
   progress.json    Rewritten every few seconds while a run is in progress
   stop             Create a file with this name to stop the run cleanly (same as the Stop
-                   button: running tables are cancelled, triggers and indexes are restored).
-                   rebuild-indexes: running rebuilds are rolled back, a new start continues
+                   button: running tables are cancelled, their triggers and indexes are
+                   restored). Indexes of tables loaded before the stop can stay disabled: the
+                   log says so, run rebuild-indexes. Running rebuilds are rolled back, a new
+                   start of rebuild-indexes continues
 
 EXIT CODES
   0    success

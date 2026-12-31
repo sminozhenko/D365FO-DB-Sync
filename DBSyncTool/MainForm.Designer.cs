@@ -149,6 +149,9 @@ namespace DBSyncTool
             nudDisableIndexesThreshold = new NumericUpDown();
             lblDisableIndexesSuffix = new Label();
             btnRebuildIndexes = new Button();
+            chkRebuildIndexesAfterAllTables = new CheckBox();
+            lblIndexRebuildWorkers = new Label();
+            nudIndexRebuildWorkers = new NumericUpDown();
 
             lblSystemExcludedTables = new Label();
             txtSystemExcludedTables = new TextBox();
@@ -235,6 +238,7 @@ namespace DBSyncTool
             ((System.ComponentModel.ISupportInitialize)nudAxDbCmdTimeout).BeginInit();
             ((System.ComponentModel.ISupportInitialize)nudParallelWorkers).BeginInit();
             ((System.ComponentModel.ISupportInitialize)nudDisableIndexesThreshold).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)nudIndexRebuildWorkers).BeginInit();
             ((System.ComponentModel.ISupportInitialize)nudTruncateThreshold).BeginInit();
             ((System.ComponentModel.ISupportInitialize)dgvTables).BeginInit();
             grpLog.SuspendLayout();
@@ -541,6 +545,9 @@ namespace DBSyncTool
             tabConnection.Controls.Add(lblDisableIndexes);
             tabConnection.Controls.Add(nudDisableIndexesThreshold);
             tabConnection.Controls.Add(lblDisableIndexesSuffix);
+            tabConnection.Controls.Add(chkRebuildIndexesAfterAllTables);
+            tabConnection.Controls.Add(lblIndexRebuildWorkers);
+            tabConnection.Controls.Add(nudIndexRebuildWorkers);
             tabConnection.Controls.Add(btnRebuildIndexes);
             tabConnection.Controls.Add(lblSystemExcludedTables);
             tabConnection.Controls.Add(txtSystemExcludedTables);
@@ -713,7 +720,7 @@ namespace DBSyncTool
             string indexHelp =
                 "TRUNCATE-mode copies only: when a table gets at least this many rows,\n" +
                 "its nonclustered indexes are disabled before the bulk insert and rebuilt\n" +
-                "straight after. The clustered index is never touched.\n\n" +
+                "afterwards. The clustered index is never touched.\n\n" +
                 "Measured on DIRPARTYLOCATION (2.5M rows, 5 nonclustered indexes):\n" +
                 "  insert with indexes on   87s\n" +
                 "  insert + rebuild         26s\n\n" +
@@ -723,13 +730,38 @@ namespace DBSyncTool
             indexTooltip.SetToolTip(lblDisableIndexes, indexHelp);
             indexTooltip.SetToolTip(nudDisableIndexesThreshold, indexHelp);
 
-            btnRebuildIndexes.Location = new Point(660, 187);
+            chkRebuildIndexesAfterAllTables.AutoSize = true;
+            chkRebuildIndexesAfterAllTables.Location = new Point(660, 189);
+            chkRebuildIndexesAfterAllTables.Name = "chkRebuildIndexesAfterAllTables";
+            chkRebuildIndexesAfterAllTables.Text = "Rebuild after all tables";
+            indexTooltip.SetToolTip(chkRebuildIndexesAfterAllTables,
+                "Large tables (STREAM): the indexes stay disabled until the last table is loaded,\n" +
+                "then all of them are rebuilt. Tier2 is needed for a shorter time.\n" +
+                "Off: each table rebuilds its indexes right after its own load.\n\n" +
+                "Until the rebuild is done, queries on these tables are slow and unique indexes\n" +
+                "are not checked. After Stop, use Rebuild Indexes.");
+
+            lblIndexRebuildWorkers.AutoSize = true;
+            lblIndexRebuildWorkers.Location = new Point(815, 190);
+            lblIndexRebuildWorkers.Text = "Index Workers:";
+
+            nudIndexRebuildWorkers.Location = new Point(902, 188);
+            nudIndexRebuildWorkers.Maximum = 16;
+            nudIndexRebuildWorkers.Minimum = 1;
+            nudIndexRebuildWorkers.Name = "nudIndexRebuildWorkers";
+            nudIndexRebuildWorkers.Size = new Size(45, 23);
+            nudIndexRebuildWorkers.Value = 4;
+            indexTooltip.SetToolTip(nudIndexRebuildWorkers,
+                "Tables whose indexes are rebuilt at the same time, after all tables and by\n" +
+                "Rebuild Indexes. With several tables each rebuild uses one CPU core.");
+
+            btnRebuildIndexes.Location = new Point(957, 187);
             btnRebuildIndexes.Name = "btnRebuildIndexes";
-            btnRebuildIndexes.Size = new Size(120, 25);
+            btnRebuildIndexes.Size = new Size(112, 25);
             btnRebuildIndexes.Text = "Rebuild Indexes";
             indexTooltip.SetToolTip(btnRebuildIndexes,
                 "Scans AxDB for disabled nonclustered indexes and rebuilds them.\n" +
-                "Needed after the program was killed while a load was running.");
+                "Needed after Stop, or after the program was killed while a run was going on.");
             btnRebuildIndexes.Click += BtnRebuildIndexes_Click;
 
             // System Excluded Tables
@@ -1295,6 +1327,7 @@ namespace DBSyncTool
             ((System.ComponentModel.ISupportInitialize)nudAxDbCmdTimeout).EndInit();
             ((System.ComponentModel.ISupportInitialize)nudParallelWorkers).EndInit();
             ((System.ComponentModel.ISupportInitialize)nudDisableIndexesThreshold).EndInit();
+            ((System.ComponentModel.ISupportInitialize)nudIndexRebuildWorkers).EndInit();
             ((System.ComponentModel.ISupportInitialize)nudTruncateThreshold).EndInit();
             ((System.ComponentModel.ISupportInitialize)dgvTables).EndInit();
             grpLog.ResumeLayout(false);
@@ -1405,6 +1438,9 @@ namespace DBSyncTool
         private NumericUpDown nudDisableIndexesThreshold;
         private Label lblDisableIndexesSuffix;
         private Button btnRebuildIndexes;
+        private CheckBox chkRebuildIndexesAfterAllTables;
+        private Label lblIndexRebuildWorkers;
+        private NumericUpDown nudIndexRebuildWorkers;
 
         private Label lblSystemExcludedTables;
         private TextBox txtSystemExcludedTables;

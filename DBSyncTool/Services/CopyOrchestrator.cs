@@ -2171,7 +2171,9 @@ namespace DBSyncTool.Services
         /// STREAM route (see StreamModeRules for eligibility): open the Tier2 source, then disable
         /// triggers → TRUNCATE → SqlBulkCopy straight from the source → enable triggers →
         /// sequence update (not for System tables). The enabled nonclustered indexes are disabled
-        /// for the load and rebuilt afterwards in every outcome (AxDbDataService.StreamInsertAsync).
+        /// for the load and rebuilt afterwards (AxDbDataService.StreamInsertAsync): after a failure at
+        /// once, otherwise after the last table (RebuildDeferredIndexesAsync) or, with
+        /// RebuildIndexesAfterAllTables off, right after the load.
         /// The source is a Tier2ChunkedReader (RecId
         /// keyset chunks of StreamChunkSql.ChunkSize rows, resumes after transient Tier2
         /// connection errors without interrupting the AxDB bulk insert) whenever
@@ -2247,6 +2249,7 @@ namespace DBSyncTool.Services
                     table,
                     tracker,
                     updateSequence: !isSystem,
+                    deferIndexRebuild: _config.RebuildIndexesAfterAllTables,
                     rowsCopied =>
                     {
                         double seconds = copyStopwatch.Elapsed.TotalSeconds;
@@ -2284,7 +2287,8 @@ namespace DBSyncTool.Services
                         $"({(totalSeconds > 0 ? totalMb / totalSeconds : 0):F1} MB/s, {(totalSeconds > 0 ? rows / totalSeconds : 0):N0} rows/s)" +
                         (chunked != null ? $", {chunked.ChunksOpened:N0} Tier2 chunk queries, {chunked.Resumes} resume(s)" : ", single reader") +
                         (load.Resumes > 0 ? $", {load.Resumes} AxDB resume(s) after a concurrent table change" : "") +
-                        $"; indexes: {load.IndexesDisabled + load.IndexesPreDisabled} disabled during the load, rebuilt in {load.RebuildSeconds:F2}s" +
+                        $"; indexes: {load.IndexesDisabled + load.IndexesPreDisabled} disabled during the load, " +
+                        (table.IndexRebuildPending ? "rebuilt after the last table" : $"rebuilt in {load.RebuildSeconds:F2}s") +
                         (load.IndexesKeptForForeignKeys > 0 ? $", {load.IndexesKeptForForeignKeys} kept enabled (FK)" : "") +
                         (load.IndexesLeftDisabled > 0 ? $", {load.IndexesLeftDisabled} left disabled (D365)" : ""));
 
@@ -2300,7 +2304,8 @@ namespace DBSyncTool.Services
 
                             using var connection = new SqlConnection(_axDbService.GetConnectionString());
                             await connection.OpenAsync(cancellationToken);
-                            byte[]? axdbMaxTs = await _axDbService.GetMaxTimestampAsync(table.TableName, connection, null, cancellationToken);
+                            byte[]? axdbMaxTs = await _axDbService.GetMaxTimestampAsync(table.TableName, connection, null, cancellationToken,
+                                scansTable: table.IndexRebuildPending);
 
                             if (tier2MaxTs != null && axdbMaxTs != null)
                             {
@@ -2476,6 +2481,47 @@ namespace DBSyncTool.Services
                 _logger($"ERROR in Run All: {ex.Message}");
                 OnStatusUpdated($"Error: {ex.Message}");
                 throw;
+            }
+        }
+
+        /// <summary>True when loaded tables still have indexes disabled for the load.</summary>
+        public bool HasPendingIndexRebuild => GetTables().Any(t => t.IndexRebuildPending);
+
+        /// <summary>After Rebuild Indexes has rebuilt everything this tool left disabled.</summary>
+        public void ClearPendingIndexRebuild()
+        {
+            foreach (var table in GetTables())
+                table.IndexRebuildPending = false;
+        }
+
+        /// <summary>
+        /// Last step of a run, after every retry: rebuilds the indexes the streamed loads left disabled.
+        /// The caller runs it also when the run failed, and owns the token, because
+        /// <see cref="Stop"/> only cancels the stage that is running at that moment.
+        /// Returns the error when the rebuild itself failed: throwing would hide the error of the run.
+        /// </summary>
+        public async Task<string?> RebuildDeferredIndexesAsync(CancellationToken cancellationToken)
+        {
+            if (!HasPendingIndexRebuild)
+                return null;
+
+            OnStatusUpdated("Rebuilding indexes...");
+            var deferredIndexRebuilder = new DeferredIndexRebuilder(_config.AxDbConnection, _config.IndexRebuildWorkers, _logger);
+            try
+            {
+                await deferredIndexRebuilder.RebuildAsync(GetTables(), cancellationToken);
+                OnStatusUpdated(HasPendingIndexRebuild ? "Stopped, indexes are still disabled" : "Index rebuild finished");
+                return null;
+            }
+            catch (Exception ex)
+            {
+                _logger($"ERROR: {ex.Message}");
+                OnStatusUpdated("Index rebuild failed");
+                return ex.Message;
+            }
+            finally
+            {
+                OnTablesUpdated();
             }
         }
 

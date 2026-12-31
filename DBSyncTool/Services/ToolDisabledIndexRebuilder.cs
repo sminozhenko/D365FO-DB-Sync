@@ -1,20 +1,26 @@
 using System.Data;
 using System.Diagnostics;
+using DBSyncTool.Helpers;
 using DBSyncTool.Models;
 using Microsoft.Data.SqlClient;
 
 namespace DBSyncTool.Services
 {
+    public sealed record IndexRebuildFailure(string TableName, string IndexName, string Error)
+    {
+        public override string ToString() => $"{TableName}.{IndexName}: {Error}";
+    }
+
     /// <param name="NotRebuilt">Indexes left to do because the rebuild was stopped; 0 when it ran to its end.</param>
     /// <param name="Failures">Index and error of every rebuild that failed; those indexes stay disabled too.</param>
-    public sealed record IndexRebuildResult(int Rebuilt, int NotRebuilt, IReadOnlyList<string> Failures)
+    public sealed record IndexRebuildResult(int Rebuilt, int NotRebuilt, IReadOnlyList<IndexRebuildFailure> Failures)
     {
         public string FailureText => $"{Failures.Count} index(es) could not be rebuilt - {string.Join("; ", Failures)}";
     }
 
     /// <summary>
     /// Rebuilds the indexes this tool left disabled, and nothing else. Used by the Rebuild Indexes button
-    /// and the rebuild-indexes command after the program was killed mid-load.
+    /// and the rebuild-indexes command, and at the end of a run (<see cref="DeferredIndexRebuilder"/>).
     /// </summary>
     public sealed class ToolDisabledIndexRebuilder
     {
@@ -29,7 +35,7 @@ namespace DBSyncTool.Services
         public ToolDisabledIndexRebuilder(ConnectionSettings axDbConnection, int maxWorkers, Action<string> logger)
         {
             _connectionString = axDbConnection.BuildConnectionString(isAzure: false);
-            _timeoutSeconds = axDbConnection.CommandTimeout;
+            _timeoutSeconds = StreamIndexSql.LongCommandTimeoutSeconds(axDbConnection.CommandTimeout);
             _maxWorkers = maxWorkers;
             _logger = logger;
             _toolDisabledIndexFinder = new ToolDisabledIndexFinder(axDbConnection);
@@ -53,7 +59,7 @@ namespace DBSyncTool.Services
 
             var sync = new object();
             int rebuilt = 0;
-            var failures = new List<string>();
+            var failures = new List<IndexRebuildFailure>();
 
             async Task RunWorkerAsync()
             {
@@ -76,7 +82,7 @@ namespace DBSyncTool.Services
                             if (error == null)
                                 rebuilt++;
                             else
-                                failures.Add($"{index.TableName}.{index.IndexName}: {error}");
+                                failures.Add(new IndexRebuildFailure(index.TableName, index.IndexName, error));
                             _logger($"[AxDB] {rebuilt + failures.Count} of {indexes.Count} index(es) done: " +
                                     $"{index.TableName}.{index.IndexName} {(error == null ? "rebuilt" : "FAILED")} ({stopwatch.Elapsed.TotalSeconds:F1}s)");
                         }

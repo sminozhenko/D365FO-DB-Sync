@@ -17,6 +17,10 @@ namespace DBSyncTool.Models
         public bool NoTruncate { get; set; }     // -notruncate flag: table ignores "Force truncate mode"
         public double TruncateThresholdPercent { get; set; }  // From config, used in delta comparison optimization
         public int DisableIndexesThreshold { get; set; }      // From config, rows needed before NC indexes are disabled
+        /// <summary>Loaded, but its indexes are still disabled: they are rebuilt after the last table of the run.</summary>
+        public bool IndexRebuildPending { get; set; }
+        /// <summary>For the unique indexes of <see cref="IndexRebuildPending"/>, by index name: the query that finds the duplicates.</summary>
+        public IReadOnlyDictionary<string, string> DuplicateCheckByIndex { get; set; } = new Dictionary<string, string>();
 
         // Tier2 Info
         public long Tier2RowCount { get; set; }

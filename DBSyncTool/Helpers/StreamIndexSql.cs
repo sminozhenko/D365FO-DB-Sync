@@ -27,6 +27,12 @@ namespace DBSyncTool.Helpers
         public const int RebuildCommandTimeoutSeconds = 4 * 60 * 60;
 
         /// <summary>
+        /// For a REBUILD or a scan of a whole table: a command timeout chosen for queries is too short. 0 = no limit.
+        /// </summary>
+        public static int LongCommandTimeoutSeconds(int commandTimeout) =>
+            commandTimeout == 0 ? 0 : Math.Max(commandTimeout, RebuildCommandTimeoutSeconds);
+
+        /// <summary>
         /// Nonclustered rowstore indexes (type 2, not hypothetical) with: disabled flag, unique
         /// flag, whether a foreign key references the index (disabling it would disable the FK),
         /// the key columns (for the duplicate check in an error message) and whether the index

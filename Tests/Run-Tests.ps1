@@ -102,7 +102,7 @@ Test 'cli: version, help, usage errors' {
     Assert-Equal 2 (Invoke-Tool @('frobnicate') -NoConfig -NoOut).ExitCode 'unknown command'
     Assert-Equal 2 (Invoke-Tool @('run') -NoConfig -NoOut).ExitCode 'run without --config'
     Assert-Equal 2 (Invoke-Tool @('run', '--bogus') -NoOut).ExitCode 'unknown option'
-    Assert-Equal 2 (Invoke-Tool @('run', '--index-workers', '2') -NoOut).ExitCode '--index-workers with another command'
+    Assert-Equal 2 (Invoke-Tool @('discover', '--index-workers', '2') -NoOut).ExitCode '--index-workers with another command'
     Assert-Equal 2 (Invoke-Tool @('rebuild-indexes', '--index-workers', '17') -NoOut).ExitCode '--index-workers out of range'
     $r = Invoke-Tool @('run', '--config', 'no_such_configuration') 'missing_config' -NoConfig
     Assert-Equal 2 $r.ExitCode 'missing configuration'
@@ -600,6 +600,84 @@ Test 'rebuild-indexes: several tables at the same time, clean stop' {
     Assert-That (-not (Test-Path $crumb)) 'breadcrumb file removed'
     Assert-Equal 0 @($r.Log -like '*MAXDOP*').Count 'a single worker leaves the threads to the server'
     Assert-Clean
+}
+
+Test 'indexes are rebuilt after the last table, or per table when that is switched off' {
+    function Get-Position($Run, [string]$Pattern) { @($Run.Log | Select-String $Pattern | ForEach-Object LineNumber) }
+    $loaded = 'Completed ZZ'; $rebuild = '\[AxDB SQL\] ALTER INDEX .* REBUILD'
+    # one worker: the tables are loaded one after the other. The setting is not in the file: on by default
+    Use-Fresh; Make-TargetDiffer
+    Set-TestConfig -Set @{ truncateAllTables = $true; parallelWorkers = 1; indexRebuildWorkers = 3 }
+    $r = Invoke-Tool @('run') 'after_all_tables'
+    Assert-RunOk $r
+    $rebuilds = Get-Position $r $rebuild
+    Assert-That ($rebuilds.Count -ge 4) "indexes of several tables rebuilt ($($rebuilds.Count))"
+    Assert-That ($rebuilds[0] -gt (Get-Position $r $loaded)[-1]) 'the first rebuild starts after the last table'
+    Assert-LogContains $r 'Rebuilding with 3 workers' 'the configured number of workers'
+
+    Set-TestConfig -Set @{ truncateAllTables = $true; parallelWorkers = 1; rebuildIndexesAfterAllTables = $false }
+    $r = Invoke-Tool @('run') 'after_each_table'
+    Assert-RunOk $r
+    Assert-That ((Get-Position $r $rebuild)[0] -lt (Get-Position $r $loaded)[-1]) 'the first rebuild does not wait for the last table'
+    Assert-Equal 0 @(Get-Position $r 'Rebuilding the indexes of').Count 'nothing left for the end'
+
+    # an index that cannot be rebuilt: its table is reported as failed, the others are finished, no post-transfer action
+    Invoke-TargetSql 'TRUNCATE TABLE ZZLARGE; CREATE UNIQUE INDEX I_90001DUPLICATE ON ZZLARGE (DATAAREAID)'
+    Set-TestConfig -Set @{ truncateAllTables = $true; executePostTransferActions = $true; executePostTransferAuto = $true; postTransferSqlScripts = "UPDATE ZZSMALL SET TXT = 'post-transfer' WHERE RECID = $($base + 1)" }
+    $r = Invoke-Tool @('run', '--index-workers', '2', '--post-actions') 'after_all_tables_duplicate'
+    Assert-Equal 1 $r.ExitCode 'exit code when an index cannot be rebuilt'
+    Assert-LogContains $r 'Rebuilding with 2 workers' 'the number of workers from the command line'
+    Assert-Equal 'ZZLARGE' (@($r.Result.failedTables | ForEach-Object table) -join ',') 'only the table with the duplicates failed'
+    $tableError = (Get-TableResult $r ZZLARGE).error
+    Assert-That ($tableError -match '(?s)I_90001DUPLICATE.*find duplicates with: SELECT') "the error names the index and the query for the duplicates: $tableError"
+    Assert-Equal 0 (Invoke-TargetSql "SELECT COUNT(*) FROM ZZSMALL WHERE TXT = 'post-transfer'" -Scalar) 'no post-transfer action'
+    Assert-Synced
+    $left = (Get-TargetLeftovers | ForEach-Object { "$($_.kind) $($_.name)" } | Sort-Object) -join '; '
+    Assert-Equal 'disabled index ZZLARGE.I_90001DUPLICATE; marker left on index ZZLARGE.I_90001DUPLICATE' $left 'only that index is left'
+
+    # a run that fails: the tables loaded before the failure get their indexes back
+    Invoke-TargetSql 'DROP INDEX I_90001DUPLICATE ON ZZLARGE; DELETE FROM ZZNOROWVER; ALTER TABLE ZZNOROWVER ADD EXTRACOL int NOT NULL;'
+    Set-TestConfig -Set @{ truncateAllTables = $true; parallelWorkers = 1 }
+    $r = Invoke-Tool @('run', '--max-failures', '10') 'after_all_tables_failed'
+    Assert-Equal 1 $r.ExitCode 'exit code with a failed table'
+    Assert-Equal 'ZZNOROWVER' (@($r.Result.failedTables | ForEach-Object table) -join ',') 'only the bad table failed'
+    Assert-That ((Get-Position $r $rebuild)[-1] -gt (Get-Position $r $loaded)[-1]) 'the indexes were rebuilt after the last table'
+    Assert-Clean
+}
+
+Test 'stop before and during the rebuild after the last table' {
+    Use-Fresh
+    Set-TestConfig -Set @{ truncateAllTables = $true }
+    foreach ($during in $false, $true) {
+        $when = if ($during) { 'during' } else { 'before' }
+        # ZZSMALL is held until ZZLARGE is loaded
+        $lock = Open-TestTransaction $ctx.Target 'SELECT TOP 1 RECID FROM ZZSMALL WITH (TABLOCKX, HOLDLOCK)'; $lockLarge = $null
+        try {
+            $run = Start-ToolInBackground @('run', '--tables', 'ZZLARGE,ZZSMALL') "stop_$when"
+            $logFile = Join-Path $run.Dir 'run.log'; $sw = [Diagnostics.Stopwatch]::StartNew()
+            while (-not ((Test-Path $logFile) -and (Select-String -Path $logFile -SimpleMatch 'Completed ZZLARGE' -Quiet)) -and $sw.Elapsed.TotalSeconds -lt 60) { Start-Sleep -Milliseconds 100 }
+            Assert-That (Wait-ForBlockedSession $lock) 'the load of ZZSMALL waits'
+            if ($during) {
+                $lockLarge = Open-TestTransaction $ctx.Target 'UPDATE TOP (1) ZZLARGE SET NAME = NAME'
+                Close-TestTransaction $lock; $lock = $null
+                Assert-That (Wait-ForBlockedSession $lockLarge) 'the rebuild of ZZLARGE runs'
+            }
+            New-Item -ItemType File (Join-Path $run.Dir 'stop') | Out-Null
+            if (-not $during) {
+                # the stopped load of ZZSMALL needs its table once more, to switch the triggers on again
+                while (-not (Select-String -Path $logFile -SimpleMatch 'Stop requested (stop file)' -Quiet) -and $sw.Elapsed.TotalSeconds -lt 60) { Start-Sleep -Milliseconds 100 }
+                Close-TestTransaction $lock; $lock = $null
+            }
+            $r = Complete-BackgroundTool $run 60
+        } finally { if ($lock) { Close-TestTransaction $lock }; if ($lockLarge) { Close-TestTransaction $lockLarge } }
+        Assert-Equal 130 $r.ExitCode "exit code, stopped $when the rebuild"
+        Assert-That ($r.Result.message -like '*indexes are still disabled - run rebuild-indexes') "message, stopped $when the rebuild: $($r.Result.message)"
+        Assert-Equal 'Inserted' (Get-TableResult $r ZZLARGE).status 'ZZLARGE is loaded and is not loaded again'
+        Assert-Equal 4 @(Get-TargetLeftovers).Count 'both indexes of ZZLARGE disabled, with their marker'
+        Assert-Equal 3 (Invoke-Tool @('run') "blocked_after_stop_$when").ExitCode 'the next run is blocked'
+        Assert-Equal 0 (Invoke-Tool @('rebuild-indexes') "rebuild_after_stop_$when").ExitCode 'rebuild-indexes finishes the work'
+        Assert-Clean
+    }
 }
 
 Test 'compressed indexes keep their compression after a large load' {

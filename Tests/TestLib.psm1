@@ -163,7 +163,7 @@ function Set-TestConfig {
         axDbConnection = [ordered]@{ serverDatabase = "$($ctx.Server)\$($ctx.Target)"; username = $ctx.Login; password = $secret; connectionTimeout = 15; commandTimeout = 0 }
         tablesToInclude = 'ZZ*'; tablesToExclude = ''; systemExcludedTables = "SQL*`r`nSys*"; showExcludedTables = $false; fieldsToExclude = ''
         defaultRecordCount = 1000000; strategyOverrides = ''; parallelWorkers = 4
-        disableIndexesThreshold = 50000; truncateThresholdPercent = 40; truncateAllTables = $false
+        disableIndexesThreshold = 50000; indexRebuildWorkers = 1; truncateThresholdPercent = 40; truncateAllTables = $false
         tier2Timestamps = ''; axDBTimestamps = ''; maxTransferredRecIds = ''
         systemTables = 'ZZSYSTEMTABLE'; copySystemTables = $true; systemTables2 = ''; copySystemTables2 = $false; systemTables3 = ''; copySystemTables3 = $false
         postTransferSqlScripts = ''; executePostTransferAuto = $false; backupDatabaseEnabled = $false; backupPathPattern = ''
