@@ -98,7 +98,8 @@ namespace DBSyncTool.Cli
         private CliLog _log = null!;
         private string _outputDir = string.Empty;
         private AppConfiguration _fileConfig = null!;   // as stored on disk: only saved values are written back
-        private AppConfiguration _runConfig = null!;    // copy with the --tables / --workers overrides
+        private AppConfiguration _runConfig = null!;    // copy with the overrides of the command line
+        private readonly CancellationTokenSource _rebuildCancellation = new();
         private CopyOrchestrator? _orchestrator;
         private System.Threading.Timer? _timer;
         private int _ticking;
@@ -382,10 +383,20 @@ namespace DBSyncTool.Cli
 
         private async Task<(int, string, string)> RebuildIndexesAsync()
         {
+            if (_options.IndexWorkers is int indexWorkers)
+            {
+                _runConfig.IndexRebuildWorkers = indexWorkers;
+                _log.Write($"Index workers for this run: {indexWorkers}");
+            }
+
+            // Watches for the stop file
+            _phase = "rebuild-indexes";
+            _timer = new System.Threading.Timer(_ => OnTimer(), null, ProgressIntervalMs, ProgressIntervalMs);
+
             var toolDisabledIndexFinder = new ToolDisabledIndexFinder(_runConfig.AxDbConnection);
 
             // Only the indexes this tool disabled - a D365FO database has others that are not ours
-            var disabled = await toolDisabledIndexFinder.FindAsync(CancellationToken.None);
+            var disabled = await toolDisabledIndexFinder.FindAsync(_rebuildCancellation.Token);
             if (disabled.Count == 0)
             {
                 int foreign = await toolDisabledIndexFinder.CountAllDisabledAsync(CancellationToken.None);
@@ -399,8 +410,22 @@ namespace DBSyncTool.Cli
             foreach (var index in disabled)
                 _log.Write($"  disabled: {index.TableName}.{index.IndexName}");
 
-            int rebuilt = await new ToolDisabledIndexRebuilder(_runConfig.AxDbConnection, _log.Write).RebuildAllAsync(CancellationToken.None);
-            string message = $"Rebuilt {rebuilt} index(es)";
+            var toolDisabledIndexRebuilder = new ToolDisabledIndexRebuilder(_runConfig.AxDbConnection, _runConfig.IndexRebuildWorkers, _log.Write);
+            var indexRebuildResult = await toolDisabledIndexRebuilder.RebuildAllAsync(_rebuildCancellation.Token);
+            string message = $"Rebuilt {indexRebuildResult.Rebuilt} index(es)";
+            if (indexRebuildResult.NotRebuilt > 0)
+            {
+                message = $"Stopped: {message}, {indexRebuildResult.NotRebuilt} left to do - run rebuild-indexes again";
+                if (indexRebuildResult.Failures.Count > 0)
+                    message += $". {indexRebuildResult.FailureText}";
+                _log.Write(message);
+                return (ExitCodes.Cancelled, "Cancelled", message);
+            }
+            if (indexRebuildResult.Failures.Count > 0)
+            {
+                _log.Write($"ERROR: {indexRebuildResult.FailureText}");
+                return (ExitCodes.Error, "Error", indexRebuildResult.FailureText);
+            }
             _log.Write(message);
             return (ExitCodes.Success, "Success", message);
         }
@@ -783,6 +808,7 @@ namespace DBSyncTool.Cli
             _stopIssuedInPhase = _phase;
             _log.Write($"Stop requested ({reason})");
             _orchestrator?.Stop();
+            _rebuildCancellation.Cancel();
         }
 
         private void OnTimer()
@@ -899,7 +925,8 @@ namespace DBSyncTool.Cli
                         ["maxFailures"] = _options.MaxFailures,
                         ["postActions"] = _options.PostActions,
                         ["noSave"] = _options.NoSave,
-                        ["workers"] = _runConfig?.ParallelWorkers
+                        ["workers"] = _runConfig?.ParallelWorkers,
+                        ["indexWorkers"] = _runConfig?.IndexRebuildWorkers
                     },
                     ["summary"] = counts,
                     ["savedValuesUpdated"] = _savedValuesChanged && !_options.NoSave,

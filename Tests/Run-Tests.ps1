@@ -102,6 +102,8 @@ Test 'cli: version, help, usage errors' {
     Assert-Equal 2 (Invoke-Tool @('frobnicate') -NoConfig -NoOut).ExitCode 'unknown command'
     Assert-Equal 2 (Invoke-Tool @('run') -NoConfig -NoOut).ExitCode 'run without --config'
     Assert-Equal 2 (Invoke-Tool @('run', '--bogus') -NoOut).ExitCode 'unknown option'
+    Assert-Equal 2 (Invoke-Tool @('run', '--index-workers', '2') -NoOut).ExitCode '--index-workers with another command'
+    Assert-Equal 2 (Invoke-Tool @('rebuild-indexes', '--index-workers', '17') -NoOut).ExitCode '--index-workers out of range'
     $r = Invoke-Tool @('run', '--config', 'no_such_configuration') 'missing_config' -NoConfig
     Assert-Equal 2 $r.ExitCode 'missing configuration'
     Assert-Equal 'InvalidConfiguration' $r.Result.outcome 'outcome for a missing configuration'
@@ -450,10 +452,10 @@ Test 'indexes left disabled: run is blocked until rebuild-indexes' {
 Test 'rebuild-indexes: one index fails, the others are rebuilt, a second start repairs the rest' {
     Use-Fresh
     Set-TestConfig
-    # left behind by killed streamed loads; I_90002RECID cannot be rebuilt because of a duplicate. The tool works
-    # in the order of the names, so there is an index before and one after it
-    Invoke-TargetSql 'CREATE INDEX I_90002ZLAST ON ZZNOROWVER (QTY)'
-    foreach ($ix in @('ZZLARGE.I_90001NAMEIDX', 'ZZNOROWVER.I_90002RECID', 'ZZNOROWVER.I_90002ZLAST')) {
+    # left behind by killed streamed loads; I_90002RECID cannot be rebuilt because of a duplicate. Larger tables
+    # come first, inside a table the unique indexes, so there is an index before and one after it
+    Invoke-TargetSql 'CREATE INDEX I_90002AFTER ON ZZNOROWVER (QTY)'
+    foreach ($ix in @('ZZLARGE.I_90001NAMEIDX', 'ZZNOROWVER.I_90002RECID', 'ZZNOROWVER.I_90002AFTER')) {
         $table, $index = $ix.Split('.')
         Invoke-TargetSql "EXEC sys.sp_addextendedproperty @name = N'DBSyncTool_DisabledForLoad', @value = N'test', @level0type = N'SCHEMA', @level0name = N'dbo', @level1type = N'TABLE', @level1name = N'$table', @level2type = N'INDEX', @level2name = N'$index'; ALTER INDEX $index ON $table DISABLE;"
     }
@@ -463,6 +465,8 @@ Test 'rebuild-indexes: one index fails, the others are rebuilt, a second start r
     Assert-That ($r.Result.message -like '*1 index(es) could not be rebuilt - ZZNOROWVER.I_90002RECID:*') "the message names the failed index: $($r.Result.message)"
     $left = (Get-TargetLeftovers | ForEach-Object { "$($_.kind) $($_.name)" } | Sort-Object) -join '; '
     Assert-Equal 'disabled index ZZNOROWVER.I_90002RECID; marker left on index ZZNOROWVER.I_90002RECID' $left 'only the failed index is left, with its marker'
+    $order = @($r.Log | Select-String 'done: (\S+)' | ForEach-Object { $_.Matches[0].Groups[1].Value }) -join ' '
+    Assert-Equal 'ZZLARGE.I_90001NAMEIDX ZZNOROWVER.I_90002RECID ZZNOROWVER.I_90002AFTER' $order 'large table first, then the unique index although its name comes later'
 
     Invoke-TargetSql "DELETE ZZNOROWVER WHERE CODE = 'DUPLICATE'"
     $r = Invoke-Tool @('rebuild-indexes') 'rebuild_second_start'
@@ -529,6 +533,72 @@ Test 'rebuild-indexes: connection to the target lost' {
     Assert-Equal 0 $r.ExitCode 'exit code when only the last search fails'
     Assert-That ($r.Result.message -eq 'Rebuilt 1 index(es)') "the message counts the rebuilt index: $($r.Result.message)"
     Assert-That ([bool]($r.Log | Select-String -SimpleMatch 'WARNING: could not check' -Quiet)) 'the log has a warning about the search'
+    Assert-Clean
+}
+
+Test 'rebuild-indexes: several tables at the same time, clean stop' {
+    Use-Fresh
+    Set-TestConfig
+    Invoke-TargetSql 'CREATE INDEX I_90001ASECOND ON ZZLARGE (RECVERSION)'
+    $leaveDisabled = {
+        foreach ($ix in @('ZZLARGE.I_90001NAMEIDX', 'ZZLARGE.I_90001ASECOND', 'ZZNOROWVER.I_90002RECID', 'ZZFKPARENT.I_90005OTHERIDX')) {
+            $table, $index = $ix.Split('.')
+            Invoke-TargetSql "EXEC sys.sp_addextendedproperty @name = N'DBSyncTool_DisabledForLoad', @value = N'test', @level0type = N'SCHEMA', @level0name = N'dbo', @level1type = N'TABLE', @level1name = N'$table', @level2type = N'INDEX', @level2name = N'$index'; ALTER INDEX $index ON $table DISABLE;"
+        }
+    }
+    $lockLarge = { Open-TestTransaction $ctx.Target 'UPDATE TOP (1) ZZLARGE SET NAME = NAME' }
+
+    # one table is held by a transaction: the other tables are finished meanwhile, its second index has to wait.
+    # The number of workers comes from the configuration file here
+    Set-TestConfig -Set @{ indexRebuildWorkers = 3 }
+    & $leaveDisabled
+    Invoke-TargetSql "EXEC sys.sp_addextendedproperty @name = N'DBSyncTool_IndexCompression', @value = N'PAGE', @level0type = N'SCHEMA', @level0name = N'dbo', @level1type = N'TABLE', @level1name = N'ZZFKPARENT', @level2type = N'INDEX', @level2name = N'I_90005OTHERIDX'"
+    $lock = & $lockLarge
+    try {
+        $run = Start-ToolInBackground @('rebuild-indexes') 'rebuild_parallel'
+        Assert-That (Wait-ForBlockedSession $lock) 'the rebuild of ZZLARGE waits for the transaction'
+        $logFile = Join-Path $run.Dir 'run.log'; $sw = [Diagnostics.Stopwatch]::StartNew()
+        while (-not (Select-String -Path $logFile -SimpleMatch '2 of 4 index(es) done' -Quiet) -and $sw.Elapsed.TotalSeconds -lt 60) { Start-Sleep -Milliseconds 100 }
+        $statements = @(Select-String -Path $logFile -Pattern '\[AxDB SQL\] ALTER INDEX' | ForEach-Object Line)
+    } finally { Close-TestTransaction $lock }
+    $r = Complete-BackgroundTool $run
+    Assert-LogContains $r '2 of 4 index\(es\) done' 'the other tables were rebuilt'
+    Assert-Equal 3 $statements.Count 'rebuilds started while ZZLARGE was held, one per table'
+    Assert-Equal 2 @($statements -like '*REBUILD WITH (MAXDOP = 1)*').Count 'rebuilds with one thread'
+    Assert-Equal 1 @($statements -like '*ZZFKPARENT* REBUILD WITH (DATA_COMPRESSION = PAGE, MAXDOP = 1)*').Count 'one thread and the stored compression'
+    Assert-Equal 0 $r.ExitCode 'exit code'
+    Assert-Equal 'Rebuilt 4 index(es)' $r.Result.message 'message'
+    Assert-Clean
+
+    # stop file while two rebuilds run and one index has already failed: the two are rolled back, the failed one
+    # is named. The duplicate makes ZZNOROWVER the larger of the two small tables, so it comes before ZZFKPARENT
+    Set-TestConfig
+    & $leaveDisabled
+    Invoke-TargetSql "INSERT ZZNOROWVER SELECT TOP 1 RECID, RECVERSION, PARTITION, DATAAREAID, 'DUPLICATE', QTY, MODIFIEDDATETIME, CREATEDDATETIME FROM ZZNOROWVER"
+    # known from a breadcrumb file instead of a marker: the file must survive the stop
+    Invoke-TargetSql "EXEC sys.sp_dropextendedproperty @name = N'DBSyncTool_DisabledForLoad', @level0type = N'SCHEMA', @level0name = N'dbo', @level1type = N'TABLE', @level1name = N'ZZLARGE', @level2type = N'INDEX', @level2name = N'I_90001ASECOND'"
+    $crumbs = Join-Path $ctx.AppDir 'Config\DisabledIndexes'; New-Item -ItemType Directory -Force $crumbs | Out-Null
+    $crumb = Join-Path $crumbs 'autotest_ZZLARGE.json'
+    [ordered]@{ ConfigName = 'autotest'; TableName = 'ZZLARGE'; Database = $ctx.Target; Server = $ctx.Server; Indexes = @('I_90001ASECOND'); DisabledAtUtc = [DateTime]::UtcNow } |
+        ConvertTo-Json | Set-Content $crumb -Encoding utf8
+    $lock = & $lockLarge; $lockParent = Open-TestTransaction $ctx.Target 'UPDATE TOP (1) ZZFKPARENT SET RECVERSION = RECVERSION'
+    try {
+        $run = Start-ToolInBackground @('rebuild-indexes', '--index-workers', '2') 'rebuild_stopped'
+        Assert-That (Wait-ForBlockedSession $lock) 'the rebuild of ZZLARGE runs'
+        Assert-That (Wait-ForBlockedSession $lockParent) 'the rebuild of ZZFKPARENT runs'
+        New-Item -ItemType File (Join-Path $run.Dir 'stop') | Out-Null
+        $r = Complete-BackgroundTool $run 60
+    } finally { Close-TestTransaction $lock; Close-TestTransaction $lockParent }
+    Assert-Equal 130 $r.ExitCode 'exit code of a stopped rebuild'
+    Assert-Equal 'Cancelled' $r.Result.outcome 'outcome'
+    Assert-That ($r.Result.message -like 'Stopped: Rebuilt 0 index(es), 3 left to do*1 index(es) could not be rebuilt - ZZNOROWVER.I_90002RECID:*') "message of a stopped rebuild: $($r.Result.message)"
+    Assert-Equal 7 @(Get-TargetLeftovers).Count 'four disabled indexes, three of them with a marker'
+    Assert-That (Test-Path $crumb) 'the breadcrumb file of ZZLARGE stays'
+    Invoke-TargetSql "DELETE ZZNOROWVER WHERE CODE = 'DUPLICATE'"
+    $r = Invoke-Tool @('rebuild-indexes') 'rebuild_after_stop'
+    Assert-Equal 0 $r.ExitCode 'exit code of the next start'
+    Assert-That (-not (Test-Path $crumb)) 'breadcrumb file removed'
+    Assert-Equal 0 @($r.Log -like '*MAXDOP*').Count 'a single worker leaves the threads to the server'
     Assert-Clean
 }
 

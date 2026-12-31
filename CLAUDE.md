@@ -230,6 +230,7 @@ By default, the system matches the last X records between AxDB and Tier2. For so
 
 **ToolDisabledIndexFinder** / **ToolDisabledIndexRebuilder** (`Services/`)
 - Find the indexes this tool left disabled (breadcrumb files and marker), and rebuild them: check before a run, Rebuild Indexes
+- `IndexRebuildQueue` hands whole tables to the workers of the rebuilder
 
 **PowerShellService** (`Services/PowerShellService.cs`)
 - Runs user-specified .ps1 scripts in-process via `Microsoft.PowerShell.SDK`
@@ -419,8 +420,12 @@ database normally has disabled indexes that have nothing to do with this tool (a
 - `ToolDisabledIndexFinder.FindAsync` - the breadcrumb entries that are **still** disabled in AxDB. An
   index we recorded but that is enabled again (rebuilt by hand, or the program died before the
   ALTER ran) drops out, and a breadcrumb with nothing left disabled is deleted as it goes.
-- `ToolDisabledIndexRebuilder.RebuildAllAsync` - rebuilds only that set, one index after the other. The
-  **Rebuild Indexes** button and `rebuild-indexes` call it. When the connection is lost, the index is
+- `ToolDisabledIndexRebuilder.RebuildAllAsync` - rebuilds only that set. The **Rebuild Indexes** button and
+  `rebuild-indexes` call it. `IndexRebuildWorkers` workers (`--index-workers`, default 1), each with its own
+  connection, take whole tables from `IndexRebuildQueue`: never two indexes of one table at the same time,
+  largest table first, unique indexes first. With more than one worker each REBUILD gets `MAXDOP = 1`.
+  Ctrl+C or the stop file rolls back the running rebuilds (exit code 130); their markers and breadcrumb files
+  stay, so the next start continues. The button cannot be stopped. When the connection is lost, the index is
   tried once more on a new one; if that fails too it is reported and the next index is rebuilt. The
   search at the end only deletes breadcrumb files, so its failure is a warning, not an error.
 - `ExecuteOperationAsync` calls `CheckDisabledIndexesAsync` before every operation, which uses the
@@ -543,10 +548,10 @@ Unified sandbox / developer environments (UDE) managed in the Power Platform adm
 - **Files**: `Cli/CliOptions.cs` (pure argument parsing + `ExitCodes`), `Cli/CliRunner.cs` (`CliRunner` dispatch, `CliSession` = one run), `Cli/CliLog.cs` (run.log + console + in-memory lines; `ConsoleAttach` for the windowed exe), `Cli/UiSnapshot.cs`, `Cli/CliHelp.cs`.
 - **`dotnet DBSyncTool.dll <command>`** is the console form (waits, prints, exit code). `DBSyncTool.exe <command>` works too but is a GUI-subsystem program: `ConsoleAttach` attaches to the parent console, and callers must `Start-Process -Wait` or pipe. The project stays `WinExe`.
 - **`CliSession` does what `MainForm.ExecuteOperationAsync` does around an operation** and must be kept in step with it: duplicate strategy lines rejected, `DisabledIndexStore.ConfigName` set, the pre-run check for indexes this tool left disabled (exit code 3), orchestrator events → saved values written after every table, `ClearCompletedTablesMemory`, post-transfer chain (SQL → backup → PowerShell, each only after the previous one succeeded).
-- **Two configuration objects**: `_fileConfig` is what is stored; `_runConfig` is a copy carrying `--tables` / `--failed-from` / `--workers`. Only the three saved-value lists (and `LastBackupPath`) are copied back, so a run-only override never reaches the file. `ConfigManager.SaveConfiguration(config, updateLastUsed: false)` keeps `.lastconfig` (which configuration the window opens) untouched.
+- **Two configuration objects**: `_fileConfig` is what is stored; `_runConfig` is a copy carrying `--tables` / `--failed-from` / `--workers` / `--index-workers`. Only the three saved-value lists (and `LastBackupPath`) are copied back, so a run-only override never reaches the file. `ConfigManager.SaveConfiguration(config, updateLastUsed: false)` keeps `.lastconfig` (which configuration the window opens) untouched.
 - **Post-transfer actions are never run unless `--post-actions` is given**, even when the configuration has them enabled (the log says they were skipped). With the option, the configuration's own switches apply, as in the window.
 - **`--max-failures`** sets `CopyOrchestrator.MaxFailedTables` (default 1 = stop on the first failure, the window's behaviour, never set by the window). **`--retry-failed`** re-runs `ProcessTablesAsync` while tables are failed and stops without progress — the same loop as the window's **Auto retry failed**.
-- **Output folder** (`--out`, default `Logs\<config>_<time>` next to the program): `run.log`, `result.json` (written by `TryWriteResult`: outcome, exit code, summary, `failedTables` with their log lines, one entry per table incl. `mode` from `DescribeMode`), `progress.json` (rewritten every 5 s), and the `stop` file that the 5 s timer watches (→ `CopyOrchestrator.Stop`). Ctrl+C does the same; a second Ctrl+C ends the process.
+- **Output folder** (`--out`, default `Logs\<config>_<time>` next to the program): `run.log`, `result.json` (written by `TryWriteResult`: outcome, exit code, summary, `failedTables` with their log lines, one entry per table incl. `mode` from `DescribeMode`), `progress.json` (rewritten every 5 s), and the `stop` file that the 5 s timer watches (→ `CopyOrchestrator.Stop`, and cancels `rebuild-indexes`). Ctrl+C does the same; a second Ctrl+C ends the process.
 - **Exit codes** (`ExitCodes`): 0 success, 1 tables failed / not processed / a table named in `--tables` was not found, 2 usage or configuration, 3 blocked by disabled indexes, 4 operation failed, 5 post-transfer action failed, 130 stopped.
 - **`ui-snapshot`** creates `MainForm` off-screen and `DrawToBitmap`s every tab to a PNG. It runs on the STA main thread (not through `Task.Run`). `ApplicationConfiguration.Initialize()` must keep its single call site in `Program.cs` (`InitializeUi`): the WinForms source generator emits that class next to the call, a second call site in another namespace breaks the build.
 - When a new prompt (`MessageBox`) is added to an operation in `MainForm`, decide what the command-line mode does instead and add it to `CliSession`.
@@ -606,6 +611,7 @@ Critical optimization in `Models/SqlDictionaryCache.cs`:
 - Strategy overrides use pipe-delimited format parsed in `CopyOrchestrator`
 - `ParallelWorkers` setting controls concurrent table processing (default: 10)
 - `DisableIndexesThreshold`: rows needed before nonclustered indexes are disabled for a TRUNCATE-mode load (default: 50000, 0 = off) — see [Index Handling on TRUNCATE-Mode Loads](#index-handling-on-truncate-mode-loads)
+- `IndexRebuildWorkers`: tables whose indexes Rebuild Indexes rebuilds at the same time (1-16, default 1); only in the configuration file (`"indexRebuildWorkers"`, the names there are case-sensitive), not in the window
 - Saved values storage — newline-separated `TABLENAME,value` entries, **comma**-separated (not pipe), table name uppercased: `Tier2Timestamps` and `AxDBTimestamps` hold `TABLENAME,0xHEXVALUE`, `MaxTransferredRecIds` holds `TABLENAME,12345`. Written by `TimestampManager.FormatTimestampText` / `MaxRecIdManager.FormatMaxRecIdText` and parsed back by their `Parse*` counterparts; `SavedValuesHelper` splits on the same comma when clearing a table's values
 - `TruncateThresholdPercent` controls INCREMENTAL vs TRUNCATE mode decision (default: 40)
 - `AutoRetryFailed`: automatic bounded re-run of Process Tables after Process Tables / Run All / Retry Failed ends with failed tables (default: false)

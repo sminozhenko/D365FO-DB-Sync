@@ -38,6 +38,9 @@ OPTIONS
                           actions enabled in the configuration (SQL scripts, backup,
                           PowerShell). Without this option they are never executed.
   --workers <n>           Parallel workers for this run (1-50). Not saved.
+  --index-workers <n>     rebuild-indexes: rebuild the indexes of n tables at the same time (1-16,
+                          default: ""indexRebuildWorkers"" in the configuration file, else 1). With
+                          several tables at the same time each rebuild uses one thread. Not saved.
   --no-save               Do not write saved values (timestamps, MaxRecIds) back to the
                           configuration file
   --out, -o <dir>         Output folder (default: Logs\<config>_<yyyyMMdd_HHmmss> next to the
@@ -50,7 +53,8 @@ OUTPUT (in the output folder)
                    row counts, timings, error. Failed tables also carry their log lines.
   progress.json    Rewritten every few seconds while a run is in progress
   stop             Create a file with this name to stop the run cleanly (same as the Stop
-                   button: running tables are cancelled, triggers and indexes are restored)
+                   button: running tables are cancelled, triggers and indexes are restored).
+                   rebuild-indexes: running rebuilds are rolled back, a new start continues
 
 EXIT CODES
   0    success
@@ -68,6 +72,7 @@ EXAMPLES
   dotnet DBSyncTool.dll run --config MyConfig --tables CUSTTABLE,SALESLINE --no-save
   dotnet DBSyncTool.dll run --config MyConfig --failed-from Logs\MyConfig_20260101_120000\result.json
   dotnet DBSyncTool.dll run --config MyConfig --post-actions
+  dotnet DBSyncTool.dll rebuild-indexes --config MyConfig --index-workers 8
 ";
     }
 }

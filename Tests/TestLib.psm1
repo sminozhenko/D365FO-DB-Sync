@@ -134,12 +134,14 @@ function Stop-BlockedSession {
     # Returns when the session is gone, so that a second call finds the next one.
     param([Parameter(Mandatory)]$Transaction)
     if (-not (Wait-ForBlockedSession $Transaction)) { return $false }
-    $blocked = "FROM sys.dm_exec_requests WHERE blocking_session_id = $($Transaction.SessionId)"
-    $id = Invoke-TestSql -Scalar -Query "SELECT TOP 1 session_id $blocked"
-    if (-not $id) { return $false }
+    # with the login time: the next session of the client can get the same number
+    $blocked = "FROM sys.dm_exec_requests r JOIN sys.dm_exec_sessions s ON s.session_id = r.session_id WHERE r.blocking_session_id = $($Transaction.SessionId)"
+    $session = Invoke-TestSql -Query "SELECT TOP 1 s.session_id, CONVERT(varchar(30), s.login_time, 126) AS login_time $blocked" | Select-Object -First 1
+    if (-not $session) { return $false }
+    $id = $session.session_id
     Invoke-TestSql -NonQuery -Query "KILL $id" | Out-Null
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    while ((Invoke-TestSql -Scalar -Query "SELECT COUNT(*) $blocked AND session_id = $id") -gt 0) {
+    while ((Invoke-TestSql -Scalar -Query "SELECT COUNT(*) $blocked AND s.session_id = $id AND s.login_time = '$($session.login_time)'") -gt 0) {
         if ($sw.Elapsed.TotalSeconds -gt 30) { throw "Session $id is still there 30 s after KILL" }
         Start-Sleep -Milliseconds 50
     }

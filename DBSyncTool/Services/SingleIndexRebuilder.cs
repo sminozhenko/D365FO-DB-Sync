@@ -42,12 +42,13 @@ namespace DBSyncTool.Services
         /// <param name="logDuration">true: log the statement after it ran, with its duration; false: log it before it runs.</param>
         /// <param name="dropMarker">true for an index that carries <see cref="StreamIndexSql.MarkerName"/>;
         /// a breadcrumb file is left to the caller.</param>
+        /// <param name="maxDop">Threads of the REBUILD; null: the setting of the server.</param>
         public async Task RebuildAsync(string tableName, string indexName, SqlConnection connection,
-            int timeoutSeconds, bool logDuration, bool dropMarker, CancellationToken cancellationToken)
+            int timeoutSeconds, bool logDuration, bool dropMarker, CancellationToken cancellationToken, int? maxDop = null)
         {
             var stopwatch = Stopwatch.StartNew();
             string sql = await IndexCompressionStore.GetRebuildSqlAsync(
-                StreamIndexSql.Rebuild(tableName, indexName), tableName, indexName, connection, timeoutSeconds);
+                StreamIndexSql.Rebuild(tableName, indexName), tableName, indexName, connection, timeoutSeconds, maxDop, cancellationToken);
             if (!logDuration)
                 _logger($"[AxDB SQL] {sql}");
             await SqlExecutor.ExecuteNonQueryAsync(sql, connection, null, timeoutSeconds, cancellationToken);
