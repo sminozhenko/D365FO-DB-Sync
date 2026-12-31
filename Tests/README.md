@@ -70,6 +70,7 @@ own `Config` folder. The names are fixed, so start only one test run at a time o
 - `-truncate`, Force truncate mode, `-notruncate`, partial copy (newest N), SQL strategies with and without `@sysRowVersionFilter`
 - System tables, including a missing table and differing columns
 - full reload of the columnstore / change-tracked / foreign-key / trigger tables, sequence update
+- shared sequences after the last table: lower, equal, higher and missing ones, no room below the maximum, one that cannot be raised, a source login that cannot see them, a source lost after the last table (gone, and back for the second try), after a failed table and after a stop
 - a failing table: auto-stop, `--max-failures`, `--retry-failed`, `--failed-from`
 - the index rebuild after the last table (order, an index that cannot be rebuilt, a stop before and during it) and per table
 - stop file, a run blocked by indexes left disabled, `rebuild-indexes` (also several tables at the same time, a stop, one failing index and a lost connection; an index disabled by somebody else is left alone)

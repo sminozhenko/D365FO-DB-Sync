@@ -496,6 +496,7 @@ namespace DBSyncTool.Cli
 
             // ---- Process Tables ----
             _phase = "process";
+            string? sharedSequenceError = null;
             string? indexRebuildError = null;
             try
             {
@@ -508,11 +509,14 @@ namespace DBSyncTool.Cli
             }
             finally
             {
+                _phase = "shared-sequences";
+                sharedSequenceError = await _orchestrator.RaiseSharedSequencesAsync();
                 _phase = "rebuild-indexes";
                 indexRebuildError = await _orchestrator.RebuildDeferredIndexesAsync(_rebuildCancellation.Token);
             }
+            string sharedSequenceNote = sharedSequenceError == null ? "" : $"; {sharedSequenceError}";
             if (indexRebuildError != null)
-                return (ExitCodes.Error, "Error", indexRebuildError);
+                return (ExitCodes.Error, "Error", indexRebuildError + sharedSequenceNote);
 
             // Same as the window after an operation
             _orchestrator.ClearCompletedTablesMemory();
@@ -546,6 +550,11 @@ namespace DBSyncTool.Cli
                 (exitCode, outcome) = (ExitCodes.TablesFailed, "TablesFailed");
                 message = $"{inserted} table(s) copied, but {_warnings.Count} requested table(s) were not found";
             }
+
+            // Failed tables or a stop keep their own exit code
+            if (sharedSequenceError != null && exitCode == ExitCodes.Success)
+                (exitCode, outcome) = (ExitCodes.Error, "Error");
+            message += sharedSequenceNote;
 
             // ---- Post-transfer actions ----
             _phase = "post-actions";

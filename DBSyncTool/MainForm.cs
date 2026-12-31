@@ -1905,6 +1905,7 @@ namespace DBSyncTool
                 UpdateButtonStates();
                 _updateTimer.Start();
 
+                string? sharedSequenceError = null;
                 string? indexRebuildError = null;
                 try
                 {
@@ -1919,8 +1920,13 @@ namespace DBSyncTool
                 finally
                 {
                     if (_orchestrator is { } orchestrator)
+                    {
+                        sharedSequenceError = await Task.Run(orchestrator.RaiseSharedSequencesAsync);
                         indexRebuildError = await Task.Run(() => orchestrator.RebuildDeferredIndexesAsync(_operationCancellation.Token));
+                    }
                 }
+                if (sharedSequenceError != null)
+                    MessageBox.Show(sharedSequenceError, "Shared Sequences", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 if (indexRebuildError != null)
                     MessageBox.Show(indexRebuildError, "Rebuild Indexes", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
@@ -1944,7 +1950,7 @@ namespace DBSyncTool
                     _orchestrator.ClearCompletedTablesMemory();
 
                     var tables = _orchestrator.GetTables();
-                    bool allSucceeded = tables.Count > 0 && !_orchestrator.HasPendingIndexRebuild &&
+                    bool allSucceeded = tables.Count > 0 && !_orchestrator.HasPendingIndexRebuild && !_orchestrator.HasPendingSharedSequenceRaise &&
                         tables.All(t => t.Status == TableStatus.Inserted || t.Status == TableStatus.Excluded);
 
                     // Auto-execute post-transfer actions if master toggle is enabled

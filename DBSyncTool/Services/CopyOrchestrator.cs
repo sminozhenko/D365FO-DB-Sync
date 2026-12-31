@@ -34,6 +34,9 @@ namespace DBSyncTool.Services
         /// </summary>
         public int MaxFailedTables { get; set; } = 1;
 
+        // Two catalog queries and a few ALTER SEQUENCE; the index rebuild waits for them
+        private static readonly TimeSpan SharedSequenceTimeLimit = TimeSpan.FromMinutes(2);
+
         // Tier2 "committed up to" rowversion (Tier2DataService.GetCommittedRowVersionAsync),
         // shared by the workers and re-read at most every CommitBoundMaxAgeSeconds
         private const int CommitBoundMaxAgeSeconds = 5;
@@ -2411,6 +2414,8 @@ namespace DBSyncTool.Services
             {
                 totalStopwatch.Stop();
                 table.TotalTimeSeconds = (decimal)totalStopwatch.Elapsed.TotalSeconds;
+                if (table.Status == TableStatus.Inserted)
+                    HasPendingSharedSequenceRaise = true;
             }
         }
 
@@ -2482,6 +2487,39 @@ namespace DBSyncTool.Services
                 OnStatusUpdated($"Error: {ex.Message}");
                 throw;
             }
+        }
+
+        /// <summary>True from the first copied table until <see cref="RaiseSharedSequencesAsync"/> has run without an error.</summary>
+        public bool HasPendingSharedSequenceRaise { get; private set; }
+
+        /// <summary>
+        /// After every retry and before <see cref="RebuildDeferredIndexesAsync"/>, because it needs Tier2 and
+        /// the access can end during a long rebuild. Runs after a failed or stopped run too: the tables
+        /// copied until then hold numbers of the shared sequences. Returns the error when a sequence
+        /// could not be raised, never throws. Sequences that cannot be read are only a warning in the log.
+        /// </summary>
+        public async Task<string?> RaiseSharedSequencesAsync()
+        {
+            if (!HasPendingSharedSequenceRaise)
+                return null;
+
+            // Its own limit instead of the token of the run, which is already cancelled after a stop
+            using var timeLimit = new CancellationTokenSource(SharedSequenceTimeLimit);
+            try
+            {
+                var sharedSequenceRaiser = new SharedSequenceRaiser(_config.Tier2Connection, _config.AxDbConnection, _logger);
+                var errors = await sharedSequenceRaiser.RaiseAsync(timeLimit.Token);
+                if (errors.Count > 0)
+                    return $"Shared sequence(s) could not be raised, new records can collide with copied ones: {string.Join("; ", errors)}";
+            }
+            catch (Exception ex)
+            {
+                // The limit surfaces as "Operation cancelled by user"
+                string cause = timeLimit.IsCancellationRequested ? $"not finished after {SharedSequenceTimeLimit.TotalMinutes:0} minutes" : ex.Message;
+                _logger($"WARNING: The shared sequences could not be read and can be too low: {cause}");
+            }
+            HasPendingSharedSequenceRaise = false;
+            return null;
         }
 
         /// <summary>True when loaded tables still have indexes disabled for the load.</summary>
