@@ -420,7 +420,9 @@ database normally has disabled indexes that have nothing to do with this tool (a
   index we recorded but that is enabled again (rebuilt by hand, or the program died before the
   ALTER ran) drops out, and a breadcrumb with nothing left disabled is deleted as it goes.
 - `ToolDisabledIndexRebuilder.RebuildAllAsync` - rebuilds only that set, one index after the other. The
-  **Rebuild Indexes** button and `rebuild-indexes` call it.
+  **Rebuild Indexes** button and `rebuild-indexes` call it. When the connection is lost, the index is
+  tried once more on a new one; if that fails too it is reported and the next index is rebuilt. The
+  search at the end only deletes breadcrumb files, so its failure is a warning, not an error.
 - `ExecuteOperationAsync` calls `CheckDisabledIndexesAsync` before every operation, which uses the
   owned set and **refuses to start** while any of it is still disabled - a copy run with a unique
   index disabled can insert duplicates unnoticed, after which that index can never be rebuilt.

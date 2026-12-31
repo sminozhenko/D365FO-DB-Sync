@@ -477,6 +477,61 @@ Test 'rebuild-indexes: one index fails, the others are rebuilt, a second start r
     Assert-Equal 1 (Invoke-TargetSql "SELECT CONVERT(int, is_disabled) FROM sys.indexes WHERE object_id = OBJECT_ID('ZZLARGE') AND name = 'I_90001NAMEIDX'" -Scalar) 'the index is still disabled'
 }
 
+Test 'rebuild-indexes: connection to the target lost' {
+    Use-Fresh
+    Set-TestConfig
+    $leaveDisabled = {
+        foreach ($ix in @('ZZLARGE.I_90001NAMEIDX', 'ZZNOROWVER.I_90002RECID')) {
+            $table, $index = $ix.Split('.')
+            Invoke-TargetSql "EXEC sys.sp_addextendedproperty @name = N'DBSyncTool_DisabledForLoad', @value = N'test', @level0type = N'SCHEMA', @level0name = N'dbo', @level1type = N'TABLE', @level1name = N'$table', @level2type = N'INDEX', @level2name = N'$index'; ALTER INDEX $index ON $table DISABLE;"
+        }
+    }
+    # an open transaction on ZZLARGE holds its REBUILD, so the tool can be caught there
+    $lockLarge = { Open-TestTransaction $ctx.Target 'UPDATE TOP (1) ZZLARGE SET NAME = NAME' }
+
+    # lost once: the same index is tried again
+    & $leaveDisabled
+    $lock = & $lockLarge
+    try {
+        $run = Start-ToolInBackground @('rebuild-indexes') 'rebuild_lost_once'
+        Assert-That (Stop-BlockedSession $lock) 'the rebuild waits for the transaction'
+    } finally { Close-TestTransaction $lock }
+    $r = Complete-BackgroundTool $run
+    Assert-Equal 0 $r.ExitCode 'exit code after one lost connection'
+    Assert-That ($r.Result.message -eq 'Rebuilt 2 index(es)') "all indexes rebuilt: $($r.Result.message)"
+    Assert-Clean
+
+    # lost again during the second attempt: that index is reported, the next one is still rebuilt
+    & $leaveDisabled
+    $lock = & $lockLarge
+    try {
+        $run = Start-ToolInBackground @('rebuild-indexes') 'rebuild_lost_twice'
+        Assert-That (Stop-BlockedSession $lock) 'the rebuild waits for the transaction'
+        Assert-That (Stop-BlockedSession $lock) 'the second attempt waits for the transaction'
+        $r = Complete-BackgroundTool $run
+    } finally { Close-TestTransaction $lock }
+    Assert-Equal 4 $r.ExitCode 'exit code when the second attempt fails too'
+    Assert-That ($r.Result.message -like '*1 index(es) could not be rebuilt - ZZLARGE.I_90001NAMEIDX:*') "the message names the failed index: $($r.Result.message)"
+    $left = (Get-TargetLeftovers | ForEach-Object { "$($_.kind) $($_.name)" } | Sort-Object) -join '; '
+    Assert-Equal 'disabled index ZZLARGE.I_90001NAMEIDX; marker left on index ZZLARGE.I_90001NAMEIDX' $left 'only the failed index is left, with its marker'
+
+    # lost during the search after the last rebuild: everything is rebuilt, so the command succeeds.
+    # The uncommitted marker is a row that this search has to read.
+    $lock = & $lockLarge; $lockSearch = $null
+    try {
+        $run = Start-ToolInBackground @('rebuild-indexes') 'rebuild_lost_last_search'
+        Assert-That (Wait-ForBlockedSession $lock) 'the rebuild waits for the transaction'
+        $lockSearch = Open-TestTransaction $ctx.Target "EXEC sys.sp_addextendedproperty @name = N'DBSyncTool_DisabledForLoad', @value = N'test', @level0type = N'SCHEMA', @level0name = N'dbo', @level1type = N'TABLE', @level1name = N'ZZFKPARENT', @level2type = N'INDEX', @level2name = N'I_90005OTHERIDX'; ALTER INDEX I_90005OTHERIDX ON ZZFKPARENT DISABLE;"
+        Close-TestTransaction $lock; $lock = $null
+        Assert-That (Stop-BlockedSession $lockSearch) 'the last search waits for the transaction'
+    } finally { foreach ($open in @($lock, $lockSearch)) { if ($open) { Close-TestTransaction $open } } }
+    $r = Complete-BackgroundTool $run
+    Assert-Equal 0 $r.ExitCode 'exit code when only the last search fails'
+    Assert-That ($r.Result.message -eq 'Rebuilt 1 index(es)') "the message counts the rebuilt index: $($r.Result.message)"
+    Assert-That ([bool]($r.Log | Select-String -SimpleMatch 'WARNING: could not check' -Quiet)) 'the log has a warning about the search'
+    Assert-Clean
+}
+
 Test 'compressed indexes keep their compression after a large load' {
     function Assert-Compression([string]$When) {
         $found = Invoke-TargetSql "SELECT STRING_AGG(CONCAT(i.name COLLATE DATABASE_DEFAULT, '=', p.data_compression_desc COLLATE DATABASE_DEFAULT), ' ') WITHIN GROUP (ORDER BY i.name) FROM sys.indexes i JOIN sys.partitions p ON p.object_id = i.object_id AND p.index_id = i.index_id WHERE i.object_id = OBJECT_ID('ZZLARGE') AND i.name IN ('I_90001NAMEIDX', 'dboZZLARGESYSROWVERSION')" -Scalar

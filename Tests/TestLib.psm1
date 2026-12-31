@@ -129,6 +129,23 @@ function Wait-ForBlockedSession {
     $false
 }
 
+function Stop-BlockedSession {
+    # Ends the session that waits for a lock of this transaction: its client loses the connection. False when none waits.
+    # Returns when the session is gone, so that a second call finds the next one.
+    param([Parameter(Mandatory)]$Transaction)
+    if (-not (Wait-ForBlockedSession $Transaction)) { return $false }
+    $blocked = "FROM sys.dm_exec_requests WHERE blocking_session_id = $($Transaction.SessionId)"
+    $id = Invoke-TestSql -Scalar -Query "SELECT TOP 1 session_id $blocked"
+    if (-not $id) { return $false }
+    Invoke-TestSql -NonQuery -Query "KILL $id" | Out-Null
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ((Invoke-TestSql -Scalar -Query "SELECT COUNT(*) $blocked AND session_id = $id") -gt 0) {
+        if ($sw.Elapsed.TotalSeconds -gt 30) { throw "Session $id is still there 30 s after KILL" }
+        Start-Sleep -Milliseconds 50
+    }
+    $true
+}
+
 # ---- configuration ----
 
 function Set-TestConfig {
