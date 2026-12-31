@@ -1,3 +1,5 @@
+using DBSyncTool.Models;
+
 namespace DBSyncTool.Cli
 {
     public enum CliCommand
@@ -64,6 +66,9 @@ namespace DBSyncTool.Cli
         /// <summary>--workers: overrides Parallel Workers for this run only.</summary>
         public int? Workers { get; private set; }
 
+        /// <summary>--index-workers: overrides IndexRebuildWorkers for this rebuild-indexes only.</summary>
+        public int? IndexWorkers { get; private set; }
+
         /// <summary>clear-saved --all</summary>
         public bool All { get; private set; }
 
@@ -124,6 +129,10 @@ namespace DBSyncTool.Cli
 
                     case "--workers":
                         options.Workers = ParseInt(arg, Next(), 1, 50);
+                        break;
+
+                    case "--index-workers":
+                        options.IndexWorkers = ParseInt(arg, Next(), 1, AppConfiguration.MaxIndexRebuildWorkers);
                         break;
 
                     case "--post-actions":
@@ -215,6 +224,9 @@ namespace DBSyncTool.Cli
 
             if (Tables.Count > 0 && FailedFrom != null)
                 throw new CliUsageException("Use either --tables or --failed-from, not both.");
+
+            if (IndexWorkers != null && Command != CliCommand.RebuildIndexes)
+                throw new CliUsageException("--index-workers is only valid with rebuild-indexes.");
 
             if (Command != CliCommand.Run)
             {

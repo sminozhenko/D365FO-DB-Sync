@@ -6,7 +6,7 @@ namespace DBSyncTool.Services
 {
     /// <param name="HasMarker">true when the index carries <see cref="StreamIndexSql.MarkerName"/>;
     /// false when only a breadcrumb file names it.</param>
-    public sealed record ToolDisabledIndex(string TableName, string IndexName, bool HasMarker);
+    public sealed record ToolDisabledIndex(string TableName, string IndexName, bool HasMarker, bool IsUnique, long TableRows);
 
     /// <summary>
     /// Finds the indexes THIS TOOL disabled that are still disabled in AxDB.
@@ -23,9 +23,10 @@ namespace DBSyncTool.Services
         private const int QueryTimeoutSeconds = 120;
 
         private const string ListAllDisabledSql = @"
-                SELECT OBJECT_NAME(i.object_id) AS TableName, i.name AS IndexName
+                SELECT OBJECT_NAME(i.object_id) AS TableName, i.name AS IndexName, i.is_unique, ISNULL(r.TableRows, 0) AS TableRows
                 FROM sys.indexes i
                 JOIN sys.tables t ON t.object_id = i.object_id
+                LEFT JOIN " + StreamIndexSql.TableRowsSql + @" r ON r.object_id = i.object_id
                 WHERE i.is_disabled = 1
                   AND i.name IS NOT NULL
                 ORDER BY TableName, IndexName";
@@ -49,23 +50,24 @@ namespace DBSyncTool.Services
 
             var found = new List<ToolDisabledIndex>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var (table, index) in await ReadIndexesAsync(StreamIndexSql.ListMarkedDisabledSql, connection, cancellationToken))
+            foreach (var index in await ReadIndexesAsync(StreamIndexSql.ListMarkedDisabledSql, hasMarker: true, connection, cancellationToken))
             {
-                if (seen.Add(Key(table, index)))
-                    found.Add(new ToolDisabledIndex(table, index, HasMarker: true));
+                if (seen.Add(Key(index.TableName, index.IndexName)))
+                    found.Add(index);
             }
 
             var recorded = DisabledIndexStore.ListAll();
             if (recorded.Count == 0)
                 return found;
 
-            var disabledNow = (await ReadIndexesAsync(ListAllDisabledSql, connection, cancellationToken))
-                .Select(d => Key(d.TableName, d.IndexName))
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            // Not ToDictionary: tables of two schemas can have the same name
+            var disabledNow = new Dictionary<string, ToolDisabledIndex>(StringComparer.OrdinalIgnoreCase);
+            foreach (var index in await ReadIndexesAsync(ListAllDisabledSql, hasMarker: false, connection, cancellationToken))
+                disabledNow[Key(index.TableName, index.IndexName)] = index;
 
             foreach (var entry in recorded)
             {
-                var stillDisabled = entry.Indexes.Where(ix => disabledNow.Contains(Key(entry.TableName, ix))).ToList();
+                var stillDisabled = entry.Indexes.Where(ix => disabledNow.ContainsKey(Key(entry.TableName, ix))).ToList();
                 if (stillDisabled.Count == 0)
                 {
                     DisabledIndexStore.Remove(entry.TableName);
@@ -75,7 +77,7 @@ namespace DBSyncTool.Services
                 foreach (string index in stillDisabled)
                 {
                     if (seen.Add(Key(entry.TableName, index)))
-                        found.Add(new ToolDisabledIndex(entry.TableName, index, HasMarker: false));
+                        found.Add(disabledNow[Key(entry.TableName, index)]);
                 }
             }
 
@@ -90,17 +92,17 @@ namespace DBSyncTool.Services
         {
             using var connection = new SqlConnection(_connectionString);
             await connection.OpenAsync(cancellationToken);
-            return (await ReadIndexesAsync(ListAllDisabledSql, connection, cancellationToken)).Count;
+            return (await ReadIndexesAsync(ListAllDisabledSql, hasMarker: false, connection, cancellationToken)).Count;
         }
 
-        private static async Task<List<(string TableName, string IndexName)>> ReadIndexesAsync(
-            string sql, SqlConnection connection, CancellationToken cancellationToken)
+        private static async Task<List<ToolDisabledIndex>> ReadIndexesAsync(
+            string sql, bool hasMarker, SqlConnection connection, CancellationToken cancellationToken)
         {
-            var result = new List<(string, string)>();
+            var result = new List<ToolDisabledIndex>();
             using var command = new SqlCommand(sql, connection) { CommandTimeout = QueryTimeoutSeconds };
             using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
-                result.Add((reader.GetString(0), reader.GetString(1)));
+                result.Add(new ToolDisabledIndex(reader.GetString(0), reader.GetString(1), hasMarker, reader.GetBoolean(2), reader.GetInt64(3)));
             return result;
         }
 

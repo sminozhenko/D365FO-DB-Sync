@@ -39,6 +39,16 @@ namespace DBSyncTool.Models
         // The indexes are rebuilt straight after the insert. 0 switches the optimization off.
         public int DisableIndexesThreshold { get; set; } = 50000;
 
+        // Tables whose indexes Rebuild Indexes rebuilds at the same time. Limited here, because the value
+        // is typed into the configuration file by hand.
+        public const int MaxIndexRebuildWorkers = 16;
+        private int _indexRebuildWorkers = 1;
+        public int IndexRebuildWorkers
+        {
+            get => _indexRebuildWorkers;
+            set => _indexRebuildWorkers = Math.Clamp(value, 1, MaxIndexRebuildWorkers);
+        }
+
         // New threshold setting for SysRowVersion optimization
         public int TruncateThresholdPercent { get; set; } = 40;
 

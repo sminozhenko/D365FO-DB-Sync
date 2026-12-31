@@ -911,7 +911,8 @@ namespace DBSyncTool
                 btnRebuildIndexes.Enabled = false;
                 var toolDisabledIndexFinder = new ToolDisabledIndexFinder(_currentConfig.AxDbConnection);
                 // Created before the first await: the configuration can be switched while the search or the question is open
-                var toolDisabledIndexRebuilder = new ToolDisabledIndexRebuilder(_currentConfig.AxDbConnection, Log);
+                var toolDisabledIndexRebuilder = new ToolDisabledIndexRebuilder(
+                    _currentConfig.AxDbConnection, _currentConfig.IndexRebuildWorkers, Log);
 
                 // Only indexes this tool disabled. A D365FO database routinely has others
                 // disabled that are none of our business.
@@ -939,7 +940,10 @@ namespace DBSyncTool
                 }
 
                 Log($"Rebuilding {disabled.Count} disabled index(es)...");
-                int rebuilt = await Task.Run(() => toolDisabledIndexRebuilder.RebuildAllAsync(CancellationToken.None));
+                var indexRebuildResult = await Task.Run(() => toolDisabledIndexRebuilder.RebuildAllAsync(CancellationToken.None));
+                if (indexRebuildResult.Failures.Count > 0)
+                    throw new InvalidOperationException(indexRebuildResult.FailureText);
+                int rebuilt = indexRebuildResult.Rebuilt;
                 Log($"Rebuilt {rebuilt} index(es)");
                 MessageBox.Show($"Rebuilt {rebuilt} index(es).", "Rebuild Indexes",
                     MessageBoxButtons.OK, MessageBoxIcon.Information);

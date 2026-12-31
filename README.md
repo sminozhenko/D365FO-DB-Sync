@@ -227,6 +227,7 @@ program, i.e. the same configurations as the window.
 | `--max-failures <n>` | `run`: keep going past failed tables and stop only at n failures (default 1: the first failure stops the run, as in the window) |
 | `--post-actions` | `run`: after a run without failed tables, execute the post-transfer actions enabled in the configuration. **Without this option they are never executed.** |
 | `--workers <n>` | Parallel workers for this run, not saved |
+| `--index-workers <n>` | `rebuild-indexes`: rebuild the indexes of n tables at the same time (1-16), not saved. Default: `"indexRebuildWorkers": 1` in the configuration file, one index after the other. The **Rebuild Indexes** button uses that value too; edit the file while the window is closed, spelled exactly like this. With several tables at the same time each rebuild uses one thread (`MAXDOP = 1`). |
 | `--no-save` | Do not write saved values back to the configuration file |
 | `--out <dir>` | Output folder (default `Logs\<config>_<yyyyMMdd_HHmmss>` next to the program) |
 | `--quiet` | Nothing on the console; the log file is still written |
@@ -238,7 +239,7 @@ program, i.e. the same configurations as the window.
 | `run.log` | The full log, the same lines the window shows |
 | `result.json` | Outcome, exit code, totals, and one entry per table: status, strategy, route taken, row counts, timings, error. Failed tables also carry their own log lines. |
 | `progress.json` | Rewritten every few seconds during a run: phase, counts, tables in progress |
-| `stop` | Create a file with this name to stop the run cleanly, like the **Stop** button |
+| `stop` | Create a file with this name to stop the run cleanly, like the **Stop** button. `rebuild-indexes`: running rebuilds are rolled back, a new start continues. |
 
 **Exit codes**
 

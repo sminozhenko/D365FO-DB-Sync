@@ -78,14 +78,22 @@ namespace DBSyncTool.Helpers
  ORDER BY i.index_id";
 
         /// <summary>
+        /// Rows per table, as a derived table to join. NOLOCK: a running REBUILD keeps its sys.partitions rows
+        /// locked; the numbers only decide the order of the rebuilds.
+        /// </summary>
+        public const string TableRowsSql =
+            "(SELECT object_id, SUM(rows) AS TableRows FROM sys.partitions WITH (NOLOCK) WHERE index_id IN (0, 1) GROUP BY object_id)";
+
+        /// <summary>
         /// Every index of a dbo table that is still DISABLED and carries the DBSyncTool marker,
         /// i.e. left behind by an interrupted STREAM / columnstore-guarded load. Used by the
         /// pre-run check and the Rebuild Indexes button, next to the Config/DisabledIndexes
         /// breadcrumbs of the in-memory TRUNCATE-mode loads.
         /// </summary>
-        public const string ListMarkedDisabledSql = @"SELECT t.name AS TableName, i.name AS IndexName
+        public const string ListMarkedDisabledSql = @"SELECT t.name AS TableName, i.name AS IndexName, i.is_unique, ISNULL(r.TableRows, 0) AS TableRows
   FROM sys.indexes i
   JOIN sys.tables t ON t.object_id = i.object_id
+  LEFT JOIN " + TableRowsSql + @" r ON r.object_id = i.object_id
  WHERE i.is_disabled = 1 AND i.name IS NOT NULL AND SCHEMA_NAME(t.schema_id) = N'dbo'
    AND EXISTS (SELECT 1 FROM sys.extended_properties ep
                 WHERE ep.class = 7 AND ep.major_id = i.object_id AND ep.minor_id = i.index_id

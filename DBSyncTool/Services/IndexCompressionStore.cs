@@ -44,9 +44,16 @@ IF @compression IN (N'ROW', N'PAGE')
             $"IF EXISTS (SELECT 1 {FromProperty(tableName, indexName)}) " +
             $"EXEC sys.sp_dropextendedproperty @name = N'{PropertyName}', {StreamIndexSql.IndexTarget(tableName, indexName)}";
 
-        /// <summary>Adds the compression to an ALTER INDEX ... REBUILD statement.</summary>
-        public static string WithCompression(string rebuildSql, string? compression) =>
-            compression is "ROW" or "PAGE" ? $"{rebuildSql} WITH (DATA_COMPRESSION = {compression})" : rebuildSql;
+        /// <summary>Adds the compression and the number of threads to an ALTER INDEX ... REBUILD statement.</summary>
+        public static string WithOptions(string rebuildSql, string? compression, int? maxDop)
+        {
+            var options = new List<string>();
+            if (compression is "ROW" or "PAGE")
+                options.Add($"DATA_COMPRESSION = {compression}");
+            if (maxDop != null)
+                options.Add($"MAXDOP = {maxDop}");
+            return options.Count > 0 ? $"{rebuildSql} WITH ({string.Join(", ", options)})" : rebuildSql;
+        }
 
         /// <summary>Run before the DISABLE.</summary>
         public static async Task RememberAsync(string tableName, string indexName, SqlConnection connection,
@@ -62,10 +69,10 @@ IF @compression IN (N'ROW', N'PAGE')
         /// of the REBUILD: a shorter one would leave the index disabled.
         /// </summary>
         public static async Task<string> GetRebuildSqlAsync(string rebuildSql, string tableName, string indexName,
-            SqlConnection connection, int timeoutSeconds)
+            SqlConnection connection, int timeoutSeconds, int? maxDop, CancellationToken cancellationToken)
         {
             using var command = new SqlCommand(RecallSql(tableName, indexName), connection) { CommandTimeout = timeoutSeconds };
-            return WithCompression(rebuildSql, await command.ExecuteScalarAsync(CancellationToken.None) as string);
+            return WithOptions(rebuildSql, await command.ExecuteScalarAsync(cancellationToken) as string, maxDop);
         }
 
         /// <summary>
