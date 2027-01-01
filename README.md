@@ -180,8 +180,9 @@ The **Post-Transfer Actions** tab lets you configure actions that run automatica
 **PowerShell Script:**
 1. Specify path to a `.ps1` script (use **...** button to browse)
 2. After a backup the script receives its path as the parameter `-BackupFilePath`. With the backup switched off it runs without this parameter, so a script that needs the file should declare it as mandatory
-3. Check **Execute automatically after successful transfer (and backup, if enabled)** for auto-execution. The script does not run when the SQL scripts or an enabled backup failed
+3. Check **Execute automatically after successful transfer (and backup, if enabled)** for auto-execution. The script does not run when the SQL scripts or an enabled backup failed, or when the backup is enabled without a path; the log says why
 4. Click **?** button to copy a sample script template to clipboard
+5. The output of the script goes to the log, so a script must not print passwords or access tokens. Text appears at once. Objects are shown as a table, which can come later or be missing when the script fails, so report progress as text, for example with `Write-Host`
 
 **Example PowerShell script** (upload backup to Azure Blob):
 ```powershell

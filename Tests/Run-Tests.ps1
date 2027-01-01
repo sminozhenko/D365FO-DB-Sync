@@ -1334,6 +1334,7 @@ Write-Host 'a host line'
 
     Set-TestConfig -KeepSavedValues -Set ($on + @{ backupDatabaseEnabled = $true })
     $r = Invoke-Tool @('run', '--tables', 'ZZSMALL', '--post-actions') 'script_backup_without_path'
+    Assert-Equal 'not run' $r.Result.postActions.powerShell 'script result, backup without a path'
     Assert-LogContains $r 'PowerShell script skipped: the backup is switched on but has no path'
 
     Set-TestConfig -KeepSavedValues -Set ($on + @{ executePostTransferAuto = $true; postTransferSqlScripts = 'SELECT * FROM ZZ_NO_SUCH_TABLE' })

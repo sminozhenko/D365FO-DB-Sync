@@ -720,8 +720,8 @@ namespace DBSyncTool.Cli
             new(_orchestrator!.GetTables().Where(IsFailed).Select(t => t.TableName), StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
-        /// The post-transfer chain of the window (SQL scripts → backup → PowerShell, each step
-        /// only after the previous one succeeded), with the configuration's own switches - but
+        /// The post-transfer chain of the window (SQL scripts → backup → PowerShell; a failed step
+        /// ends the chain, one that is switched off does not), with the configuration's own switches - but
         /// only when --post-actions was given. Returns false when a step failed.
         /// </summary>
         private async Task<bool> RunPostActionsAsync(bool allSucceeded)
