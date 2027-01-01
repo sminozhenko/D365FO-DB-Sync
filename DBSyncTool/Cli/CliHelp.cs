@@ -37,6 +37,10 @@ OPTIONS
   --post-actions          run: after a run with no failed table, execute the post-transfer
                           actions enabled in the configuration (SQL scripts, backup,
                           PowerShell). Without this option they are never executed.
+  --accept-metadata-differences
+                          run: copy the metadata tables although their columns differ between
+                          Tier2 and AxDB (only the common columns). Without this option such
+                          a run copies nothing and ends with exit code 3.
   --workers <n>           Parallel workers for this run (1-50). Not saved.
   --index-workers <n>     run, rebuild-indexes: rebuild the indexes of n tables at the same time
                           (1-16, default: Index Workers of the configuration). With several
@@ -62,7 +66,8 @@ EXIT CODES
   0    success
   1    finished, but tables failed or were not processed - see failedTables in result.json
   2    bad arguments or invalid configuration
-  3    blocked: indexes left disabled by an earlier load - run rebuild-indexes first
+  3    blocked, nothing was copied: indexes left disabled by an earlier load - run rebuild-indexes
+       first, or metadata tables with different columns - see --accept-metadata-differences
   4    the operation failed (connection, SQL error, ...)
   5    the copy succeeded, a post-transfer action failed
   130  stopped (Ctrl+C or the stop file)

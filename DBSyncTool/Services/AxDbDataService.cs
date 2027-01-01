@@ -1438,7 +1438,7 @@ namespace DBSyncTool.Services
         /// <summary>
         /// Attempts TRUNCATE TABLE, falls back to DELETE FROM if the table is referenced by views or foreign keys
         /// </summary>
-        private async Task TruncateWithFallbackAsync(string tableName, SqlConnection connection, SqlTransaction? transaction, CancellationToken cancellationToken)
+        internal async Task TruncateWithFallbackAsync(string tableName, SqlConnection connection, SqlTransaction? transaction, CancellationToken cancellationToken)
         {
             string truncateQuery = $"TRUNCATE TABLE [{tableName}]";
             _logger($"[AxDB SQL] {truncateQuery}");
@@ -2030,6 +2030,33 @@ namespace DBSyncTool.Services
                 result[reader.GetString(0)] = Convert.ToInt64(reader.GetValue(1));
 
             return result;
+        }
+
+        /// <summary>
+        /// Columns of every dbo table as AxDB really has them. SQLDICTIONARY can name more: after the metadata
+        /// tables were copied it describes Tier2 until the next D365FO database synchronization.
+        /// </summary>
+        public async Task<Dictionary<string, HashSet<string>>> GetPhysicalColumnsAsync(CancellationToken cancellationToken)
+        {
+            const string sql = @"
+                SELECT t.name, c.name
+                FROM sys.tables t
+                INNER JOIN sys.columns c ON c.object_id = t.object_id
+                WHERE t.schema_id = SCHEMA_ID(N'dbo')";
+
+            using var connection = new SqlConnection(_connectionString);
+            using var command = new SqlCommand(sql, connection) { CommandTimeout = _connectionSettings.CommandTimeout };
+            await connection.OpenAsync(cancellationToken);
+            using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            var columnsByTable = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                string tableName = reader.GetString(0);
+                if (!columnsByTable.TryGetValue(tableName, out var columns))
+                    columnsByTable[tableName] = columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                columns.Add(reader.GetString(1));
+            }
+            return columnsByTable;
         }
 
         /// <summary>

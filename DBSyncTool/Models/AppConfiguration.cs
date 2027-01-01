@@ -83,6 +83,11 @@ namespace DBSyncTool.Models
         public string SystemTables3 { get; set; } = "";
         public bool CopySystemTables3 { get; set; } = false;
 
+        // The fixed list MetadataTables: true = all of them are copied and the AxDB schema is corrected to the
+        // new table IDs, false = all are excluded. null = configuration saved before this setting existed
+        // (see CopyOrchestrator.IsMetadataCopyEnabled).
+        public bool? CopyMetadataTables { get; set; }
+
         // Post-transfer SQL scripts to execute against AxDB
         public string PostTransferSqlScripts { get; set; } = "";
 

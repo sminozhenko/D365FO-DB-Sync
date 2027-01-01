@@ -10,6 +10,7 @@ namespace DBSyncTool
         private AppConfiguration _currentConfig = null!;
         private ConfigManager _configManager;
         private CopyOrchestrator? _orchestrator;
+        private CopyOrchestrator? _metadataWarningShownFor;
         private BindingList<TableInfo> _tablesBindingList;
         private bool _isExecuting = false;
         private bool _isUpdatingComboBox = false;
@@ -370,6 +371,7 @@ namespace DBSyncTool
             txtSystemTables2.Text = _currentConfig.SystemTables2;
             chkCopySystemTables3.Checked = _currentConfig.CopySystemTables3;
             txtSystemTables3.Text = _currentConfig.SystemTables3;
+            chkCopyMetadataTables.Checked = CopyOrchestrator.IsMetadataCopyEnabled(_currentConfig);
 
             // Post-Transfer SQL Scripts
             txtPostTransferSql.Text = _currentConfig.PostTransferSqlScripts;
@@ -460,6 +462,7 @@ namespace DBSyncTool
             _currentConfig.SystemTables2 = txtSystemTables2.Text;
             _currentConfig.CopySystemTables3 = chkCopySystemTables3.Checked;
             _currentConfig.SystemTables3 = txtSystemTables3.Text;
+            _currentConfig.CopyMetadataTables = chkCopyMetadataTables.Checked;
 
             // Post-Transfer SQL Scripts
             _currentConfig.PostTransferSqlScripts = txtPostTransferSql.Text;
@@ -882,6 +885,7 @@ namespace DBSyncTool
                 UnsubscribeOrchestratorEvents();
                 _orchestrator = new CopyOrchestrator(_currentConfig, Log);
                 AttachJitRenewal(_orchestrator);
+                _orchestrator.AskAboutMetadataDifferences = AskAboutMetadataDifferences;
                 _orchestrator.TablesUpdated += Orchestrator_TablesUpdated;
                 _orchestrator.StatusUpdated += Orchestrator_StatusUpdated;
                 _orchestrator.TimestampsUpdated += Orchestrator_TimestampsUpdated;
@@ -951,8 +955,19 @@ namespace DBSyncTool
                 _orchestrator?.ClearPendingIndexRebuild();
                 int rebuilt = indexRebuildResult.Rebuilt;
                 Log($"Rebuilt {rebuilt} index(es)");
+                // A run that ended with disabled indexes left this step open
+                string? metadataIdError = null;
+                if (_orchestrator is { HasPendingMetadataIdCorrection: true } orchestrator)
+                {
+                    Log("Correcting AxDB to the table IDs in its SQLDICTIONARY...");
+                    lblStatus.Text = "Correcting table IDs...";
+                    metadataIdError = await Task.Run(orchestrator.CorrectMetadataIdsAsync);
+                    lblStatus.Text = metadataIdError == null ? "Table IDs corrected" : "Table ID correction incomplete";
+                }
                 MessageBox.Show($"Rebuilt {rebuilt} index(es).", "Rebuild Indexes",
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
+                if (metadataIdError != null)
+                    MessageBox.Show(metadataIdError, "Metadata", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             catch (Exception ex)
             {
@@ -1012,6 +1027,14 @@ namespace DBSyncTool
 
             return false;
         }
+
+        /// <summary>Called on the worker thread of the operation, before anything is copied.</summary>
+        private bool AskAboutMetadataDifferences(string differences) =>
+            Invoke(() => MessageBox.Show(this,
+                $"The metadata tables are not the same in Tier2 and AxDB:\n\n{differences}\n\n" +
+                $"Replace them in {_currentConfig.AxDbConnection.ServerDatabase} with the common columns?\n\n" +
+                "No: nothing is copied. To copy the other tables only, clear 'Copy metadata?' on the System tab.",
+                "Metadata", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2)) == DialogResult.Yes;
 
         private async void BtnProcessTables_Click(object sender, EventArgs e)
         {
@@ -1095,6 +1118,13 @@ namespace DBSyncTool
                     string tableName = selectedTables[i];
                     await _orchestrator.ProcessSingleTableByNameAsync(tableName);
 
+                    // Otherwise every selected metadata table would ask the same question again
+                    if (_orchestrator.MetadataDifferencesDeclined)
+                    {
+                        Log($"Stopping Process Selected: the metadata tables were not accepted. {selectedTables.Count - i - 1} remaining table(s) skipped.");
+                        break;
+                    }
+
                     // Stop on the first failure so the user can fix and retry
                     var table = _orchestrator.GetTables()
                         .FirstOrDefault(t => t.TableName.Equals(tableName, StringComparison.OrdinalIgnoreCase));
@@ -1120,6 +1150,7 @@ namespace DBSyncTool
                 UnsubscribeOrchestratorEvents();
                 _orchestrator = new CopyOrchestrator(_currentConfig, Log);
                 AttachJitRenewal(_orchestrator);
+                _orchestrator.AskAboutMetadataDifferences = AskAboutMetadataDifferences;
                 _orchestrator.TablesUpdated += Orchestrator_TablesUpdated;
                 _orchestrator.StatusUpdated += Orchestrator_StatusUpdated;
                 _orchestrator.TimestampsUpdated += Orchestrator_TimestampsUpdated;
@@ -1791,7 +1822,8 @@ namespace DBSyncTool
         private async Task AutoRetryFailedTablesAsync()
         {
             var failed = GetFailedTableNames();
-            if (failed.Count == 0) return;
+            // After a No to the metadata question a retry would only ask again
+            if (failed.Count == 0 || _orchestrator is { MetadataDifferencesDeclined: true }) return;
 
             if (_userStopRequested)
             {
@@ -1907,6 +1939,7 @@ namespace DBSyncTool
 
                 string? sharedSequenceError = null;
                 string? indexRebuildError = null;
+                string? metadataIdError = null;
                 try
                 {
                     await Task.Run(operation);
@@ -1923,12 +1956,21 @@ namespace DBSyncTool
                     {
                         sharedSequenceError = await Task.Run(orchestrator.RaiseSharedSequencesAsync);
                         indexRebuildError = await Task.Run(() => orchestrator.RebuildDeferredIndexesAsync(_operationCancellation.Token));
+                        metadataIdError = await Task.Run(orchestrator.CorrectMetadataIdsAsync);
                     }
                 }
                 if (sharedSequenceError != null)
                     MessageBox.Show(sharedSequenceError, "Shared Sequences", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 if (indexRebuildError != null)
                     MessageBox.Show(indexRebuildError, "Rebuild Indexes", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                // After the operation, so that a question does not hold up Run All. Once per discovered list
+                if (_orchestrator is { MetadataWarning: { } metadataWarning } && _orchestrator != _metadataWarningShownFor)
+                {
+                    _metadataWarningShownFor = _orchestrator;
+                    MessageBox.Show(metadataWarning, "Metadata", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                if (metadataIdError != null)
+                    MessageBox.Show(metadataIdError, "Metadata", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             catch (Exception ex)
             {
@@ -1951,6 +1993,7 @@ namespace DBSyncTool
 
                     var tables = _orchestrator.GetTables();
                     bool allSucceeded = tables.Count > 0 && !_orchestrator.HasPendingIndexRebuild && !_orchestrator.HasPendingSharedSequenceRaise &&
+                        !_orchestrator.HasPendingMetadataIdCorrection &&
                         tables.All(t => t.Status == TableStatus.Inserted || t.Status == TableStatus.Excluded);
 
                     // Auto-execute post-transfer actions if master toggle is enabled

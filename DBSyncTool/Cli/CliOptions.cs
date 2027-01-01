@@ -21,7 +21,7 @@ namespace DBSyncTool.Cli
         public const int Success = 0;            // everything asked for was done
         public const int TablesFailed = 1;       // the run finished, but tables failed or were not processed
         public const int Usage = 2;              // bad arguments or an invalid configuration
-        public const int Blocked = 3;            // indexes left disabled by an earlier load - run rebuild-indexes
+        public const int Blocked = 3;            // nothing was copied: indexes left disabled by an earlier load, or metadata tables that differ
         public const int Error = 4;              // the operation itself failed (connection, SQL error, ...)
         public const int PostActionFailed = 5;   // the copy succeeded, a post-transfer action failed
         public const int Cancelled = 130;        // stopped by Ctrl+C or the stop file
@@ -59,6 +59,9 @@ namespace DBSyncTool.Cli
 
         /// <summary>--post-actions: run the configured post-transfer actions after a fully successful run.</summary>
         public bool PostActions { get; private set; }
+
+        /// <summary>--accept-metadata-differences: the answer to the window's question about different columns.</summary>
+        public bool AcceptMetadataDifferences { get; private set; }
 
         /// <summary>--no-save: saved values (timestamps, MaxRecIds) are not written back to the configuration file.</summary>
         public bool NoSave { get; private set; }
@@ -137,6 +140,10 @@ namespace DBSyncTool.Cli
 
                     case "--post-actions":
                         options.PostActions = true;
+                        break;
+
+                    case "--accept-metadata-differences":
+                        options.AcceptMetadataDifferences = true;
                         break;
 
                     case "--no-save":
@@ -224,6 +231,9 @@ namespace DBSyncTool.Cli
 
             if (Tables.Count > 0 && FailedFrom != null)
                 throw new CliUsageException("Use either --tables or --failed-from, not both.");
+
+            if (AcceptMetadataDifferences && Command != CliCommand.Run)
+                throw new CliUsageException("--accept-metadata-differences is only valid with run.");
 
             if (IndexWorkers != null && Command is not (CliCommand.Run or CliCommand.RebuildIndexes))
                 throw new CliUsageException("--index-workers is only valid with run and rebuild-indexes.");

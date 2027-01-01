@@ -465,6 +465,7 @@ namespace DBSyncTool.Cli
                 throw new CliUsageException($"Connection settings are incomplete: {ex.Message}");
             }
             _orchestrator.MaxFailedTables = _options.MaxFailures;
+            _orchestrator.AskAboutMetadataDifferences = _ => _options.AcceptMetadataDifferences;
             if (_options.MaxFailures > 1)
                 _log.Write($"The run continues past failed tables and stops itself at {_options.MaxFailures} failures");
             _orchestrator.StatusUpdated += (_, status) => _lastStatus = status;
@@ -498,6 +499,7 @@ namespace DBSyncTool.Cli
             _phase = "process";
             string? sharedSequenceError = null;
             string? indexRebuildError = null;
+            string? metadataIdError = null;
             try
             {
                 if (discovered.Any(t => t.Status == TableStatus.Pending))
@@ -513,10 +515,17 @@ namespace DBSyncTool.Cli
                 sharedSequenceError = await _orchestrator.RaiseSharedSequencesAsync();
                 _phase = "rebuild-indexes";
                 indexRebuildError = await _orchestrator.RebuildDeferredIndexesAsync(_rebuildCancellation.Token);
+                _phase = "metadata-ids";
+                metadataIdError = await _orchestrator.CorrectMetadataIdsAsync();
             }
-            string sharedSequenceNote = sharedSequenceError == null ? "" : $"; {sharedSequenceError}";
+            if (_orchestrator.MetadataDifferencesDeclined)
+                return (ExitCodes.Blocked, "Blocked",
+                    "The metadata tables have different columns in Tier2 and AxDB, see the log - nothing was copied. " +
+                    "To copy the common columns: --accept-metadata-differences");
+
+            string lastStepsNote = string.Concat(new[] { sharedSequenceError, metadataIdError }.Where(e => e != null).Select(e => $"; {e}"));
             if (indexRebuildError != null)
-                return (ExitCodes.Error, "Error", indexRebuildError + sharedSequenceNote);
+                return (ExitCodes.Error, "Error", indexRebuildError + lastStepsNote);
 
             // Same as the window after an operation
             _orchestrator.ClearCompletedTablesMemory();
@@ -552,9 +561,9 @@ namespace DBSyncTool.Cli
             }
 
             // Failed tables or a stop keep their own exit code
-            if (sharedSequenceError != null && exitCode == ExitCodes.Success)
+            if (lastStepsNote.Length > 0 && exitCode == ExitCodes.Success)
                 (exitCode, outcome) = (ExitCodes.Error, "Error");
-            message += sharedSequenceNote;
+            message += lastStepsNote;
 
             // ---- Post-transfer actions ----
             _phase = "post-actions";
@@ -623,7 +632,9 @@ namespace DBSyncTool.Cli
 
                 bool excluded = discovered.Any(t => t.Status == TableStatus.Excluded &&
                                                     t.TableName.Equals(requested, StringComparison.OrdinalIgnoreCase));
-                string warning = excluded
+                string warning = MetadataTables.Contains(requested) && _orchestrator?.MetadataWarning != null
+                    ? $"Table {requested} was requested with --tables but is a metadata table, which is not copied on its own"
+                    : excluded
                     ? $"Table {requested} was requested with --tables but is excluded by the configuration (Tables to Exclude / System Excluded Tables)"
                     : $"Table {requested} was requested with --tables but was not discovered: not in Tier2, empty in Tier2, missing in AxDB, or excluded";
                 _warnings.Add(warning);
@@ -942,7 +953,7 @@ namespace DBSyncTool.Cli
                     ["outcome"] = outcome,
                     ["exitCode"] = exitCode,
                     ["message"] = message,
-                    ["warnings"] = _warnings,
+                    ["warnings"] = _orchestrator?.MetadataWarning is { } metadataWarning ? [.. _warnings, metadataWarning] : _warnings,
                     ["options"] = new Dictionary<string, object?>
                     {
                         ["tables"] = _options.Tables,
@@ -1045,7 +1056,7 @@ namespace DBSyncTool.Cli
             if (t.Status != TableStatus.Inserted && !IsFailed(t))
                 return "NotProcessed";
             if (t.StrategyType == CopyStrategyType.System)
-                return "System";
+                return t.IsMetadata ? "Metadata" : "System";
             if (t.UsedTruncate)
                 return "OptimizedTruncate";         // saved timestamps, change above the threshold
             if (t.UseOptimizedMode && !t.UseTruncate)
