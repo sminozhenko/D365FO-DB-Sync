@@ -48,9 +48,13 @@ namespace DBSyncTool.Services
             using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(cancellationToken);
             try
             {
-                await BackUpAsync(metadataTables, connection, transaction, cancellationToken);
+                string backupStamp = await BackUpAsync(metadataTables, connection, transaction, cancellationToken);
                 foreach (var table in metadataTables)
                     await ReplaceRowsAsync(table, connection, transaction, cancellationToken);
+
+                var axDbOnlyTableRegistrar = new AxDbOnlyTableRegistrar(connection, transaction, metadataTables.Select(t => t.TableName),
+                    tableName => BackupName(tableName, backupStamp), _logger);
+                await axDbOnlyTableRegistrar.RegisterAsync(cancellationToken);
 
                 var tableIdByName = await MetadataIdCorrector.ReadTableIdsAsync(connection, transaction, cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
@@ -65,9 +69,9 @@ namespace DBSyncTool.Services
 
         /// <summary>
         /// Keeps two backups: the oldest one holds the IDs this AxDB had before the first copy, the new one the
-        /// IDs before this copy. The ones between are dropped, otherwise every run would add one.
+        /// IDs before this copy. The ones between are dropped, otherwise every run would add one. Returns the stamp of the new one.
         /// </summary>
-        private async Task BackUpAsync(IReadOnlyList<TableInfo> metadataTables, SqlConnection connection, SqlTransaction transaction, CancellationToken cancellationToken)
+        private async Task<string> BackUpAsync(IReadOnlyList<TableInfo> metadataTables, SqlConnection connection, SqlTransaction transaction, CancellationToken cancellationToken)
         {
             await ExecuteAsync($"IF SCHEMA_ID(N'{BackupSchema}') IS NULL EXEC (N'CREATE SCHEMA [{BackupSchema}]')", connection, transaction, cancellationToken);
 
@@ -79,12 +83,14 @@ namespace DBSyncTool.Services
             string stamp = DateTime.Now.ToString(BackupStampFormat, System.Globalization.CultureInfo.InvariantCulture);
             foreach (var table in metadataTables)
             {
-                string backupName = StreamIndexSql.Quote($"{table.TableName}_{stamp}");
-                await ExecuteAsync($"SELECT * INTO [{BackupSchema}].{backupName} FROM [dbo].{StreamIndexSql.Quote(table.TableName)}", connection, transaction, cancellationToken);
+                await ExecuteAsync($"SELECT * INTO {BackupName(table.TableName, stamp)} FROM [dbo].{StreamIndexSql.Quote(table.TableName)}", connection, transaction, cancellationToken);
             }
             _logger($"[Metadata] Backup of {metadataTables.Count} table(s) in AxDB: [{BackupSchema}].[<table>_{stamp}]" +
                     (oldestStamp == null ? "" : $", first backup: {oldestStamp}"));
+            return stamp;
         }
+
+        private static string BackupName(string tableName, string stamp) => $"[{BackupSchema}].{StreamIndexSql.Quote($"{tableName}_{stamp}")}";
 
         private static async Task<List<(string TableName, string Stamp)>> ReadBackupsAsync(SqlConnection connection, SqlTransaction transaction, CancellationToken cancellationToken)
         {
