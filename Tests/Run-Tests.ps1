@@ -1296,6 +1296,63 @@ Test 'post-transfer actions run only with --post-actions' {
     Assert-Equal 1 (Invoke-TargetSql "SELECT COUNT(*) FROM ZZSMALL WHERE TXT = 'post-transfer'" -Scalar) 'executed with the option'
 }
 
+Test 'PowerShell post-transfer action: backup off, on and failed' {
+    $script = Join-Path $OutDir 'post-transfer script.ps1'
+    $called = Join-Path $OutDir 'post-transfer script.called'
+    Set-Content $script @"
+param([string]`$BackupFilePath)
+Set-Content '$called' "called with [`$BackupFilePath]"
+'a normal output line'
+Write-Host 'a host line'
+"@
+    $on = @{ executePostTransferActions = $true; powerShellAutoExecute = $true; powerShellScriptPath = $script; lastBackupPath = 'C:\old\earlier.bak' }
+    Use-Synced -Set $on
+    Assert-That (-not (Test-Path $called)) 'not executed without --post-actions'
+
+    $r = Invoke-Tool @('run', '--tables', 'ZZSMALL', '--post-actions') 'script_backup_off'
+    Assert-Equal 0 $r.ExitCode 'exit code, backup off'
+    Assert-Equal 'ok' $r.Result.postActions.powerShell 'script result, backup off'
+    Assert-Equal 'called with []' (Get-Content $called) 'no path of an earlier backup is passed'
+    Assert-LogContains $r '^a normal output line$' 'normal output'
+    Assert-LogContains $r '^a host line$' 'Write-Host'
+
+    Remove-Item $called
+    $ctx = Get-TestContext
+    $backup = Join-Path (Split-Path $ctx.BackupFile) "$($ctx.Target)_PostTransfer.bak"     # the SQL Server service can write there
+    Set-TestConfig -KeepSavedValues -Set ($on + @{ backupDatabaseEnabled = $true; backupPathPattern = $backup })
+    $r = Invoke-Tool @('run', '--tables', 'ZZSMALL', '--post-actions') 'script_backup_on'
+    Assert-Equal 0 $r.ExitCode "exit code, backup on: $($r.Result.postActions.backup)"
+    Assert-Equal "called with [$backup]" (Get-Content $called) 'the path of the new backup is passed'
+    Remove-Item $called
+    Invoke-TestSql -NonQuery -Query "EXEC master.sys.xp_delete_files N'$backup'" | Out-Null
+
+    Set-TestConfig -KeepSavedValues -Set ($on + @{ backupDatabaseEnabled = $true; backupPathPattern = 'Q:\no such folder\x.bak' })
+    $r = Invoke-Tool @('run', '--tables', 'ZZSMALL', '--post-actions') 'script_backup_failed'
+    Assert-Equal 5 $r.ExitCode 'exit code, backup failed'
+    Assert-Equal 'not run' $r.Result.postActions.powerShell 'script result, backup failed'
+    Assert-LogContains $r 'PowerShell script skipped: the backup failed'
+
+    Set-TestConfig -KeepSavedValues -Set ($on + @{ backupDatabaseEnabled = $true })
+    $r = Invoke-Tool @('run', '--tables', 'ZZSMALL', '--post-actions') 'script_backup_without_path'
+    Assert-Equal 'not run' $r.Result.postActions.powerShell 'script result, backup without a path'
+    Assert-LogContains $r 'PowerShell script skipped: the backup is switched on but has no path'
+
+    Set-TestConfig -KeepSavedValues -Set ($on + @{ executePostTransferAuto = $true; postTransferSqlScripts = 'SELECT * FROM ZZ_NO_SUCH_TABLE' })
+    $r = Invoke-Tool @('run', '--tables', 'ZZSMALL', '--post-actions') 'script_sql_failed'
+    Assert-Equal 5 $r.ExitCode 'exit code, SQL script failed'
+    Assert-LogContains $r 'PowerShell script skipped: the SQL scripts failed'
+    Assert-That (-not (Test-Path $called)) 'the script did not start after a failed step'
+
+    foreach ($case in @{ Name = 'exit_code'; Text = 'exit 3' }, @{ Name = 'throw'; Text = "throw 'broken'" },
+                      @{ Name = 'mandatory'; Text = 'param([Parameter(Mandatory)][string]$BackupFilePath)' }) {
+        Set-Content $script $case.Text
+        Set-TestConfig -KeepSavedValues -Set $on
+        $r = Invoke-Tool @('run', '--tables', 'ZZSMALL', '--post-actions') "script_$($case.Name)"
+        Assert-Equal 5 $r.ExitCode "exit code, script with $($case.Name)"
+        Assert-That ($r.Result.postActions.powerShell -like 'failed:*') "script result, $($case.Name)"
+    }
+}
+
 Test 'saved values: ten workers finishing tables at the same time' {
     # No database involved: TimestampManager and MaxRecIdManager are driven the way the copy
     # workers drive them (set a table's values, save all values), with tables being added all

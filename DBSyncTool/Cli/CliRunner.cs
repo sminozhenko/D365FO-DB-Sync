@@ -720,8 +720,8 @@ namespace DBSyncTool.Cli
             new(_orchestrator!.GetTables().Where(IsFailed).Select(t => t.TableName), StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
-        /// The post-transfer chain of the window (SQL scripts → backup → PowerShell, each step
-        /// only after the previous one succeeded), with the configuration's own switches - but
+        /// The post-transfer chain of the window (SQL scripts → backup → PowerShell; a failed step
+        /// ends the chain, one that is switched off does not), with the configuration's own switches - but
         /// only when --post-actions was given. Returns false when a step failed.
         /// </summary>
         private async Task<bool> RunPostActionsAsync(bool allSucceeded)
@@ -760,7 +760,10 @@ namespace DBSyncTool.Cli
                 _postActions["sqlScripts"] = success ? "ok" : $"failed: {error}";
                 _log.Write(success ? "Post-transfer SQL scripts completed successfully." : $"Post-transfer SQL script failed: {error}");
                 if (!success)
+                {
+                    LogScriptSkipped("the SQL scripts failed");
                     return false;
+                }
             }
 
             // Backup
@@ -776,6 +779,7 @@ namespace DBSyncTool.Cli
                 if (!success)
                 {
                     _log.Write($"Backup failed: {error}");
+                    LogScriptSkipped("the backup failed");
                     return false;
                 }
 
@@ -787,14 +791,17 @@ namespace DBSyncTool.Cli
                     _configManager.SaveConfiguration(_fileConfig, updateLastUsed: false);
             }
 
-            // PowerShell
-            if (_runConfig.PowerShellAutoExecute && !string.IsNullOrWhiteSpace(_runConfig.PowerShellScriptPath) &&
-                backupOk && !string.IsNullOrWhiteSpace(_runConfig.LastBackupPath))
+            // PowerShell: after the backup, or without one when the backup is switched off
+            if (_runConfig.BackupDatabaseEnabled && !backupOk)
+            {
+                LogScriptSkipped("the backup is switched on but has no path");
+            }
+            else if (_runConfig.PowerShellAutoExecute && !string.IsNullOrWhiteSpace(_runConfig.PowerShellScriptPath))
             {
                 _log.Write("Executing PowerShell script...");
                 var service = new PowerShellService(_log.Write, _log.WriteRaw);
                 var (success, error) = await service.ExecuteScriptAsync(
-                    _runConfig.PowerShellScriptPath, _runConfig.LastBackupPath, CancellationToken.None);
+                    _runConfig.PowerShellScriptPath, backupOk ? _runConfig.LastBackupPath : null, CancellationToken.None);
                 _postActions["powerShell"] = success ? "ok" : $"failed: {error}";
                 _log.Write(success ? "PowerShell script completed successfully." : $"PowerShell script failed: {error}");
                 if (!success)
@@ -802,6 +809,12 @@ namespace DBSyncTool.Cli
             }
 
             return true;
+        }
+
+        private void LogScriptSkipped(string reason)
+        {
+            if (_runConfig.PowerShellAutoExecute && !string.IsNullOrWhiteSpace(_runConfig.PowerShellScriptPath))
+                _log.Write($"PowerShell script skipped: {reason}");
         }
 
         // ---- saved values ----

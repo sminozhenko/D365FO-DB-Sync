@@ -1165,12 +1165,12 @@ namespace DBSyncTool
             lblPowerShellScript.AutoSize = true;
             lblPowerShellScript.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
             lblPowerShellScript.Location = new Point(10, 545);
-            lblPowerShellScript.Text = "PowerShell Script After Backup";
+            lblPowerShellScript.Text = "PowerShell Script";
 
             lblPowerShellHelp.AutoSize = true;
             lblPowerShellHelp.ForeColor = Color.Gray;
             lblPowerShellHelp.Location = new Point(10, 570);
-            lblPowerShellHelp.Text = "Path to .ps1 script. Receives -BackupFilePath parameter with the resolved backup file path.";
+            lblPowerShellHelp.Text = "Path to .ps1 script. Runs after the SQL scripts and the backup. After a backup it receives its path as -BackupFilePath.";
 
             txtPowerShellScriptPath.Location = new Point(10, 595);
             txtPowerShellScriptPath.Name = "txtPowerShellScriptPath";
@@ -1196,7 +1196,7 @@ namespace DBSyncTool
             chkPowerShellAutoExecute.AutoSize = true;
             chkPowerShellAutoExecute.Location = new Point(10, 628);
             chkPowerShellAutoExecute.Name = "chkPowerShellAutoExecute";
-            chkPowerShellAutoExecute.Text = "Execute automatically after successful backup";
+            chkPowerShellAutoExecute.Text = "Execute automatically after successful transfer (and backup, if enabled)";
 
             btnExecutePowerShell.Location = new Point(620, 623);
             btnExecutePowerShell.Name = "btnExecutePowerShell";
