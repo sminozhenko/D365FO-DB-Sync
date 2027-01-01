@@ -465,7 +465,7 @@ namespace DBSyncTool.Cli
                 throw new CliUsageException($"Connection settings are incomplete: {ex.Message}");
             }
             _orchestrator.MaxFailedTables = _options.MaxFailures;
-            _orchestrator.MetadataDifferencesAccepted = _ => _options.AcceptMetadataDifferences;
+            _orchestrator.AskAboutMetadataDifferences = _ => _options.AcceptMetadataDifferences;
             if (_options.MaxFailures > 1)
                 _log.Write($"The run continues past failed tables and stops itself at {_options.MaxFailures} failures");
             _orchestrator.StatusUpdated += (_, status) => _lastStatus = status;
@@ -632,7 +632,9 @@ namespace DBSyncTool.Cli
 
                 bool excluded = discovered.Any(t => t.Status == TableStatus.Excluded &&
                                                     t.TableName.Equals(requested, StringComparison.OrdinalIgnoreCase));
-                string warning = excluded
+                string warning = MetadataTables.Contains(requested) && _orchestrator?.MetadataWarning != null
+                    ? $"Table {requested} was requested with --tables but is a metadata table, which is not copied on its own"
+                    : excluded
                     ? $"Table {requested} was requested with --tables but is excluded by the configuration (Tables to Exclude / System Excluded Tables)"
                     : $"Table {requested} was requested with --tables but was not discovered: not in Tier2, empty in Tier2, missing in AxDB, or excluded";
                 _warnings.Add(warning);

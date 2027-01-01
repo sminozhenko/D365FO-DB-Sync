@@ -71,7 +71,7 @@ own `Config` folder. The names are fixed, so start only one test run at a time o
 - System tables, including a missing table and differing columns
 - full reload of the columnstore / change-tracked / foreign-key / trigger tables, sequence update
 - shared sequences after the last table: lower, equal, higher and missing ones, no room below the maximum, one that cannot be raised, a source login that cannot see them, a source lost after the last table (gone, and back for the second try), after a failed table and after a stop
-- metadata tables: IDs taken over and the schema corrected (swapped IDs, missing sequence, empty table, ID below 100), switched off, limited runs, older configurations, different columns, one failing table, the program killed in the middle, a key name that is already used
+- metadata tables: IDs taken over and the schema corrected (swapped IDs, missing sequence, empty table, ID below 100), switched off, limited runs, older configurations, different columns, one failing table, the program killed or stopped in the middle, stopped while indexes are disabled, a key name that is already used and the next run after it, the sequence of a metadata table with an unchanged ID
 - a failing table: auto-stop, `--max-failures`, `--retry-failed`, `--failed-from`
 - the index rebuild after the last table (order, an index that cannot be rebuilt, a stop before and during it) and per table
 - stop file, a run blocked by indexes left disabled, `rebuild-indexes` (also several tables at the same time, a stop, one failing index and a lost connection; an index disabled by somebody else is left alone)

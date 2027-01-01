@@ -285,6 +285,7 @@ namespace DBSyncTool.Helpers
             sql.AppendLine("-- For each RECID default that uses the sequence of another table ID:");
             sql.AppendLine("--   CREATE SEQUENCE [SEQ_<new ID>] when missing, ALTER SEQUENCE ... RESTART WITH MAX(RECID) + 10000 when too low");
             sql.AppendLine("--   ALTER TABLE ... DROP CONSTRAINT / ADD CONSTRAINT ... DEFAULT (NEXT VALUE FOR [SEQ_<new ID>]) FOR [RECID]");
+            sql.AppendLine("-- For the metadata tables with a RECID default also when their table ID is the same: ALTER SEQUENCE ... as above when too low");
             sql.AppendLine("-- For each primary or unique key I_<old ID><name>: sp_rename to I_<new ID><name>");
 
             return sql.ToString();

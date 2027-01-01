@@ -658,6 +658,7 @@ namespace DBSyncTool.Services
                 }
                 if (!ConfirmMetadataDifferences(pendingTables))
                     return;
+                RequireMetadataIdCheck();
 
                 var stopwatch = Stopwatch.StartNew();
                 int completed = 0;
@@ -810,6 +811,7 @@ namespace DBSyncTool.Services
 
                 if (!ConfirmMetadataDifferences(failedTables))
                     return;
+                RequireMetadataIdCheck();
 
                 _logger($"Retrying {failedTables.Count} failed tables");
 
@@ -1216,6 +1218,8 @@ namespace DBSyncTool.Services
                 _logger($"─────────────────────────────────────────────");
                 _logger($"Processing single table: {tableName}");
                 ResetTier2CommitBound();
+                if (IsMetadataCopyEnabled(_config))
+                    HasPendingMetadataIdCorrection = true;
 
                 await ProcessSingleTableAsync(table, cancellationToken);
 

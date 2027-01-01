@@ -10,23 +10,35 @@ namespace DBSyncTool.Services
     /// </summary>
     public partial class CopyOrchestrator
     {
-        // Renames and defaults of a few hundred tables take seconds; two large tables have no RECID index
+        // A few hundred renames and defaults take seconds, MAX(RECID) of a large table without a RECID index can take minutes
         private static readonly TimeSpan MetadataIdCorrectionTimeLimit = TimeSpan.FromMinutes(30);
 
         private IReadOnlyList<string> _metadataDifferences = [];
         private string? _confirmedMetadataDifferences;
 
+        // Process Selected handles one table after the other: the first metadata table copies all of them
+        private bool _metadataCopiedInThisOperation;
+
         /// <summary>
         /// Asked before anything is copied when the metadata tables have different columns in Tier2 and AxDB.
         /// Gets the differences, returns true to copy the common columns. Not set = no.
         /// </summary>
-        public Func<string, bool>? MetadataDifferencesAccepted { get; set; }
+        public Func<string, bool>? AskAboutMetadataDifferences { get; set; }
 
         /// <summary>True when the last operation did not start because the differences were not accepted.</summary>
         public bool MetadataDifferencesDeclined { get; private set; }
 
-        /// <summary>True from the copy of the metadata tables until <see cref="CorrectMetadataIdsAsync"/> has corrected everything.</summary>
+        /// <summary>
+        /// True from the start of a copy with the switch on until <see cref="CorrectMetadataIdsAsync"/> found or made
+        /// everything right. Not only after a copy of the metadata tables: an earlier run may have been killed or
+        /// failed between that copy and the correction, and only AxDB itself shows it.
+        /// </summary>
         public bool HasPendingMetadataIdCorrection { get; private set; }
+
+        /// <summary>
+        /// Set by Discover Tables when the settings name single metadata tables that are not copied. null = none.
+        /// </summary>
+        public string? MetadataWarning { get; private set; }
 
         /// <summary>
         /// A configuration from before the switch copied SQLDICTIONARY only when an enabled System list named it
@@ -59,12 +71,7 @@ namespace DBSyncTool.Services
         private bool IsMetadataSelected(List<string> inclusionPatterns) =>
             IsMetadataCopyEnabled(_config) && MatchesAnyPattern(MetadataTables.Dictionary, inclusionPatterns);
 
-        /// <summary>
-        /// Set by Discover Tables when the settings name single metadata tables that are not copied. null = none.
-        /// </summary>
-        public string? MetadataWarning { get; private set; }
-
-        /// <summary>A single ID table would leave AxDB with IDs from two environments, so it is refused and explained.</summary>
+        /// <summary>A single metadata table would leave AxDB with IDs from two environments, so it is refused and explained.</summary>
         private void WarnAboutSingleMetadataTables(List<string> inclusionPatterns)
         {
             bool enabled = IsMetadataCopyEnabled(_config);
@@ -159,7 +166,7 @@ namespace DBSyncTool.Services
             if (differences == _confirmedMetadataDifferences)
                 return true;
 
-            if (MetadataDifferencesAccepted?.Invoke(differences) == true)
+            if (AskAboutMetadataDifferences?.Invoke(differences) == true)
             {
                 _confirmedMetadataDifferences = differences;
                 _logger("[Metadata] The differences were accepted: the common columns are copied");
@@ -170,6 +177,14 @@ namespace DBSyncTool.Services
             _logger("[Metadata] The metadata tables differ between Tier2 and AxDB and this was not accepted - nothing was copied");
             OnStatusUpdated("Not started: the metadata tables differ");
             return false;
+        }
+
+        /// <summary>Called when a copy starts; Discover Tables must not change AxDB and does not call it.</summary>
+        private void RequireMetadataIdCheck()
+        {
+            _metadataCopiedInThisOperation = false;
+            if (IsMetadataCopyEnabled(_config))
+                HasPendingMetadataIdCorrection = true;
         }
 
         /// <summary>
@@ -193,7 +208,7 @@ namespace DBSyncTool.Services
 
                 var metadataTablesCopier = new MetadataTablesCopier(_tier2Service, _axDbService, _config.AxDbConnection, _logger);
                 var tableIdByName = await metadataTablesCopier.CopyAsync(metadataTables, cancellationToken);
-                HasPendingMetadataIdCorrection = true;
+                _metadataCopiedInThisOperation = true;
 
                 // A table processed later raises the sequence of this ID
                 foreach (var table in GetTables().Where(t => t.AxDbTableId != 0))
@@ -239,7 +254,7 @@ namespace DBSyncTool.Services
         private async Task ProcessSelectedMetadataAsync(TableInfo selectedTable)
         {
             // Selected together with others of the list: they were all copied with the first one
-            if (selectedTable.Status == TableStatus.Inserted && HasPendingMetadataIdCorrection)
+            if (_metadataCopiedInThisOperation)
                 return;
 
             if (!IsMetadataCopyEnabled(_config))
@@ -252,6 +267,7 @@ namespace DBSyncTool.Services
             if (!ConfirmMetadataDifferences(metadataTables))
                 return;
 
+            RequireMetadataIdCheck();
             _cancellationTokenSource = new CancellationTokenSource();
             try
             {
@@ -267,22 +283,26 @@ namespace DBSyncTool.Services
 
         /// <summary>
         /// Last step of a run, after <see cref="RebuildDeferredIndexesAsync"/>: an index is found again by its name,
-        /// and this renames keys. Runs after a failed or stopped run too, because the metadata tables are already
-        /// replaced then. Returns the error when something could not be corrected, never throws.
+        /// and this renames keys. Runs after a failed or stopped run too, because this or an earlier run may have
+        /// replaced the metadata tables. Returns the error when something could not be corrected, never throws.
         /// </summary>
         public async Task<string?> CorrectMetadataIdsAsync()
         {
             if (!HasPendingMetadataIdCorrection)
                 return null;
+            bool metadataCopied = _metadataCopiedInThisOperation;
+            _metadataCopiedInThisOperation = false;
             if (HasPendingIndexRebuild)
             {
-                const string blocked = "The table IDs were replaced but the AxDB schema is not corrected yet, because indexes are still disabled: " +
-                                       "rebuild the indexes, then copy the metadata tables again";
+                const string blocked = "AxDB was not checked and corrected to the table IDs in its SQLDICTIONARY, because indexes are still disabled: " +
+                                       "rebuild the indexes, then copy any table with Copy metadata on";
                 _logger($"WARNING: {blocked}");
-                return blocked;
+                // Without a copy of the metadata tables the disabled indexes are the only news
+                return metadataCopied ? blocked : null;
             }
 
-            OnStatusUpdated("Correcting table IDs...");
+            if (metadataCopied)
+                OnStatusUpdated("Correcting table IDs...");
             // Its own limit instead of the token of the run, which is already cancelled after a stop
             using var timeLimit = new CancellationTokenSource(MetadataIdCorrectionTimeLimit);
             try
@@ -290,17 +310,18 @@ namespace DBSyncTool.Services
                 var metadataIdCorrector = new MetadataIdCorrector(_config.AxDbConnection, _logger);
                 var errors = await metadataIdCorrector.CorrectAsync(timeLimit.Token);
                 if (errors.Count > 0)
-                    return $"Table ID correction incomplete, copy the metadata tables again after fixing the cause: {string.Join("; ", errors)}";
+                    return $"Table ID correction incomplete, fix the cause and copy any table with Copy metadata on: {string.Join("; ", errors)}";
 
                 HasPendingMetadataIdCorrection = false;
-                OnStatusUpdated("Table IDs corrected");
+                if (metadataCopied)
+                    OnStatusUpdated("Table IDs corrected");
                 return null;
             }
             catch (Exception ex)
             {
                 string cause = timeLimit.IsCancellationRequested ? $"not finished after {MetadataIdCorrectionTimeLimit.TotalMinutes:0} minutes" : ex.Message;
                 _logger($"ERROR: Table ID correction failed: {cause}");
-                return $"Table ID correction failed, copy the metadata tables again: {cause}";
+                return $"Table ID correction failed, fix the cause and copy any table with Copy metadata on: {cause}";
             }
         }
     }

@@ -466,6 +466,7 @@ Test 'metadata off: excluded although named, older configurations keep copying' 
     $r = Invoke-Tool @('run', '--tables', 'ZZSMALL,TABLEIDTABLE') 'metadata_off_single'
     Assert-Equal 1 $r.ExitCode 'a requested table was not copied'
     Assert-That (($r.Result.warnings -join ' ') -match 'Not copied: TABLEIDTABLE.*use Copy metadata') 'warning for the single table'
+    Assert-That (($r.Result.warnings -join ' ') -match 'TABLEIDTABLE was requested with --tables but is a metadata table') 'the reason is not that the table was not found'
     Assert-MetadataUntouched
 
     # Saved before the switch existed: SQLDICTIONARY excluded = it was not copied
@@ -549,8 +550,66 @@ Test 'metadata: key name already used, post-transfer actions do not run' {
     Assert-Equal 'I_90006RECID' (Get-KeyName ZZSMALL) 'no key was renamed'
     Assert-Equal '(NEXT VALUE FOR [SEQ_90001])' (Get-RecIdDefault ZZSMALL) 'the defaults are corrected anyway'
     Assert-Synced -Tables ZZSMALL
+
+    # The next start finds the open correction in AxDB, also when it copies only another table
+    $r = Invoke-Tool @('run', '--tables', 'ZZNOROWVER', '--post-actions') 'metadata_key_still_used'
+    Assert-Equal 4 $r.ExitCode 'exit code of the next run'
+    Assert-Synced -Tables ZZSMALL
     Invoke-TargetSql 'DROP TABLE ZZOTHER'
-    Assert-RunOk (Invoke-Tool @('run', '--tables', 'SQLDICTIONARY') 'metadata_key_free') -Tables SQLDICTIONARY
+    Assert-RunOk (Invoke-Tool @('run', '--tables', 'ZZNOROWVER') 'metadata_key_free') -Tables ZZNOROWVER
+    Assert-SchemaFollowsTableIds
+}
+
+Test 'metadata: sequence of a metadata table that has the same ID in both databases' {
+    Use-DifferentTableIds
+    foreach ($side in 'Source', 'Target') {
+        & "Invoke-$($side)Sql" "ALTER TABLE TABLEIDTABLE ADD RECID bigint NULL; INSERT SQLDICTIONARY VALUES (90070, 0, 'TABLEIDTABLE', 'TABLEIDTABLE'), (90070, 1, 'RECID', 'RECID');"
+    }
+    Invoke-SourceSql "UPDATE TABLEIDTABLE SET RECID = $base + 500 + ID"
+    Invoke-TargetSql "CREATE SEQUENCE SEQ_90070 AS bigint START WITH $($base + 1); ALTER TABLE TABLEIDTABLE ADD CONSTRAINT TABLEIDTABLE_RECID DEFAULT (NEXT VALUE FOR [SEQ_90070]) FOR RECID;"
+    Set-TestConfig -Set $metadataConfig
+    Assert-RunOk (Invoke-Tool @('run') 'metadata_sequence_first')
+    $sequence = [long](Get-SequenceValue SEQ_90070); $highest = [long](Invoke-TargetSql 'SELECT MAX(RECID) FROM TABLEIDTABLE' -Scalar)
+    Assert-Equal ($highest + 10000) $sequence 'sequence raised above the copied RECIDs'
+    Assert-Equal '(NEXT VALUE FOR [SEQ_90070])' (Get-RecIdDefault TABLEIDTABLE) 'default unchanged'
+    $r = Invoke-Tool @('run') 'metadata_sequence_second'
+    Assert-RunOk $r
+    # SQL Server takes one number per loaded row, although the rows bring their own RECID
+    Assert-That ([long](Get-SequenceValue SEQ_90070) -lt ($sequence + 1000)) 'a sequence that is high enough is not raised again'
+    Assert-Equal 0 @($r.Log | Select-String 'SEQ_90070 raised').Count 'nothing raised in the second run'
+}
+
+Test 'metadata: stopped during the copy, and after it while indexes are disabled' {
+    Use-DifferentTableIds
+    Set-TestConfig -Set $metadataConfig
+    $lock = Open-TestTransaction $ctx.Target 'UPDATE TABLEIDTABLE SET NAME = NAME'
+    try {
+        $run = Start-ToolInBackground @('run', '--tables', 'SQLDICTIONARY') 'metadata_stopped'
+        Assert-That (Wait-ForBlockedSession $lock) 'the copy waits for TABLEIDTABLE'
+        New-Item -ItemType File (Join-Path $run.Dir 'stop') | Out-Null
+        $r = Complete-BackgroundTool $run 60
+    } finally { Close-TestTransaction $lock }
+    Assert-Equal 130 $r.ExitCode 'exit code, stopped during the copy'
+    Assert-MetadataUntouched
+
+    # ZZLARGE is loaded and waits for its indexes while the metadata tables are copied
+    Set-TestConfig -Set ($metadataConfig + @{ truncateAllTables = $true })
+    $lock = Open-TestTransaction $ctx.Target 'UPDATE TABLEIDTABLE SET NAME = NAME'; $lockLarge = $null
+    try {
+        $run = Start-ToolInBackground @('run', '--tables', 'ZZLARGE,SQLDICTIONARY') 'metadata_stopped_rebuild'
+        Assert-That (Wait-ForBlockedSession $lock) 'the copy waits for TABLEIDTABLE'
+        $lockLarge = Open-TestTransaction $ctx.Target 'UPDATE TOP (1) ZZLARGE SET NAME = NAME'
+        Close-TestTransaction $lock; $lock = $null
+        Assert-That (Wait-ForBlockedSession $lockLarge) 'the rebuild of ZZLARGE runs'
+        New-Item -ItemType File (Join-Path $run.Dir 'stop') | Out-Null
+        $r = Complete-BackgroundTool $run 60
+    } finally { foreach ($open in @($lock, $lockLarge)) { if ($open) { Close-TestTransaction $open } } }
+    Assert-Equal 130 $r.ExitCode 'exit code, stopped during the rebuild'
+    Assert-That ($r.Result.message -match 'not checked and corrected.*indexes are still disabled') "the message names the open correction: $($r.Result.message)"
+    Assert-Equal 90001 (Get-TargetTableId ZZSMALL) 'the metadata tables are replaced'
+    Assert-Equal 'I_90006RECID' (Get-KeyName ZZSMALL) 'no key renamed while indexes are disabled'
+    Assert-Equal 0 (Invoke-Tool @('rebuild-indexes') 'metadata_rebuild').ExitCode 'rebuild-indexes'
+    Assert-RunOk (Invoke-Tool @('run', '--tables', 'ZZNOROWVER') 'metadata_after_rebuild') -Tables ZZNOROWVER
     Assert-SchemaFollowsTableIds
 }
 

@@ -9,7 +9,8 @@ namespace DBSyncTool.Services
     /// <summary>
     /// Makes the AxDB schema follow the table IDs in its SQLDICTIONARY after the metadata tables were copied:
     /// the RECID defaults use the sequence of the new ID (SEQ_ + table ID), and the primary and unique keys
-    /// (I_ + table ID + index name) carry the new ID. Works from the current state, so a second call changes nothing.
+    /// (I_ + table ID + index name) carry the new ID. The sequences of the copied metadata tables are raised above
+    /// the copied RECIDs, also when the table ID is the same. Works from the current state, so a second call changes nothing.
     /// </summary>
     public sealed class MetadataIdCorrector
     {
@@ -104,13 +105,22 @@ namespace DBSyncTool.Services
                     unknownTables.Add(sequenceDefault.TableName);
                     continue;
                 }
-                if (sequenceDefault.TableIdText == tableId.ToString(CultureInfo.InvariantCulture))
+                bool hasTableId = sequenceDefault.TableIdText == tableId.ToString(CultureInfo.InvariantCulture);
+                // The copy of every other table raises its sequence itself
+                if (hasTableId && !MetadataTables.Contains(sequenceDefault.TableName))
                     continue;
 
                 try
                 {
-                    await CorrectDefaultAsync(sequenceDefault, tableId, connection, cancellationToken);
-                    changed++;
+                    if (hasTableId)
+                    {
+                        await RaiseSequenceAsync(sequenceDefault, $"SEQ_{tableId}", connection, cancellationToken);
+                    }
+                    else
+                    {
+                        await CorrectDefaultAsync(sequenceDefault, tableId, connection, cancellationToken);
+                        changed++;
+                    }
                 }
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
@@ -126,6 +136,31 @@ namespace DBSyncTool.Services
                 _logger($"[Metadata] WARNING: {unknownTables.Count} AxDB table(s) are not in the copied SQLDICTIONARY and were not changed: " +
                         string.Join(", ", unknownTables.Take(MaxNamesInWarning)) + more);
             }
+        }
+
+        private async Task RaiseSequenceAsync(SequenceDefaultInfo sequenceDefault, string sequence, SqlConnection connection, CancellationToken cancellationToken)
+        {
+            using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(cancellationToken);
+            object? currentValue = await ReadSequenceValueAsync(sequence, connection, transaction, cancellationToken);
+            long? raisedTo = await RaiseAboveMaxRecIdAsync(sequenceDefault, sequence, currentValue, connection, transaction, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            if (raisedTo != null)
+                _logger($"[AxDB] {sequenceDefault.TableName}: {sequence} raised to {raisedTo}");
+        }
+
+        /// <summary>Never lowers the sequence. Returns the new value, null when it was high enough.</summary>
+        private static async Task<long?> RaiseAboveMaxRecIdAsync(SequenceDefaultInfo sequenceDefault, string sequence, object? currentValue,
+            SqlConnection connection, SqlTransaction transaction, CancellationToken cancellationToken)
+        {
+            object? maxRecId = await ReadScalarAsync(
+                $"SELECT MAX({StreamIndexSql.Quote(sequenceDefault.ColumnName)}) FROM [dbo].{StreamIndexSql.Quote(sequenceDefault.TableName)}",
+                connection, transaction, cancellationToken);
+            if (maxRecId is not long max || Convert.ToInt64(currentValue, CultureInfo.InvariantCulture) > max)
+                return null;
+
+            long newValue = max + AxDbDataService.SEQUENCE_GAP;
+            await ExecuteAsync($"ALTER SEQUENCE [dbo].[{sequence}] RESTART WITH {newValue}", connection, transaction, cancellationToken);
+            return newValue;
         }
 
         /// <summary>
@@ -150,20 +185,13 @@ namespace DBSyncTool.Services
                 currentValue = FirstRecordId;
             }
 
-            object? maxRecId = await ReadScalarAsync($"SELECT MAX({column}) FROM {table}", connection, transaction, cancellationToken);
-            string raised = "";
-            if (maxRecId is long max && Convert.ToInt64(currentValue, CultureInfo.InvariantCulture) <= max)
-            {
-                long newValue = max + AxDbDataService.SEQUENCE_GAP;
-                await ExecuteAsync($"ALTER SEQUENCE [dbo].[{sequence}] RESTART WITH {newValue}", connection, transaction, cancellationToken);
-                raised = $", raised to {newValue}";
-            }
+            long? raisedTo = await RaiseAboveMaxRecIdAsync(sequenceDefault, sequence, currentValue, connection, transaction, cancellationToken);
 
             // Sequence without schema, as D365FO writes it: the definition is stored as text
             await ExecuteAsync($"ALTER TABLE {table} DROP CONSTRAINT {constraint}", connection, transaction, cancellationToken);
             await ExecuteAsync($"ALTER TABLE {table} ADD CONSTRAINT {constraint} DEFAULT (NEXT VALUE FOR [{sequence}]) FOR {column}", connection, transaction, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
-            _logger($"[AxDB] {sequenceDefault.TableName}: RECID default SEQ_{sequenceDefault.TableIdText} -> {sequence}{(created ? " (created)" : "")}{raised}");
+            _logger($"[AxDB] {sequenceDefault.TableName}: RECID default SEQ_{sequenceDefault.TableIdText} -> {sequence}{(created ? " (created)" : "")}{(raisedTo == null ? "" : $", raised to {raisedTo}")}");
         }
 
         /// <summary>

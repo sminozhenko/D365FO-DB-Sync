@@ -885,7 +885,7 @@ namespace DBSyncTool
                 UnsubscribeOrchestratorEvents();
                 _orchestrator = new CopyOrchestrator(_currentConfig, Log);
                 AttachJitRenewal(_orchestrator);
-                _orchestrator.MetadataDifferencesAccepted = AskAboutMetadataDifferences;
+                _orchestrator.AskAboutMetadataDifferences = AskAboutMetadataDifferences;
                 _orchestrator.TablesUpdated += Orchestrator_TablesUpdated;
                 _orchestrator.StatusUpdated += Orchestrator_StatusUpdated;
                 _orchestrator.TimestampsUpdated += Orchestrator_TimestampsUpdated;
@@ -953,13 +953,14 @@ namespace DBSyncTool
                 if (indexRebuildResult.Failures.Count > 0)
                     throw new InvalidOperationException(indexRebuildResult.FailureText);
                 _orchestrator?.ClearPendingIndexRebuild();
-                // A run that was stopped with disabled indexes left this step open
-                if (_orchestrator is { } orchestrator && await Task.Run(orchestrator.CorrectMetadataIdsAsync) is { } metadataIdError)
-                    throw new InvalidOperationException(metadataIdError);
                 int rebuilt = indexRebuildResult.Rebuilt;
                 Log($"Rebuilt {rebuilt} index(es)");
+                // A run that ended with disabled indexes left this step open
+                string? metadataIdError = _orchestrator is { } orchestrator ? await Task.Run(orchestrator.CorrectMetadataIdsAsync) : null;
                 MessageBox.Show($"Rebuilt {rebuilt} index(es).", "Rebuild Indexes",
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
+                if (metadataIdError != null)
+                    MessageBox.Show(metadataIdError, "Metadata", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             catch (Exception ex)
             {
@@ -1135,7 +1136,7 @@ namespace DBSyncTool
                 UnsubscribeOrchestratorEvents();
                 _orchestrator = new CopyOrchestrator(_currentConfig, Log);
                 AttachJitRenewal(_orchestrator);
-                _orchestrator.MetadataDifferencesAccepted = AskAboutMetadataDifferences;
+                _orchestrator.AskAboutMetadataDifferences = AskAboutMetadataDifferences;
                 _orchestrator.TablesUpdated += Orchestrator_TablesUpdated;
                 _orchestrator.StatusUpdated += Orchestrator_StatusUpdated;
                 _orchestrator.TimestampsUpdated += Orchestrator_TimestampsUpdated;
