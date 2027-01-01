@@ -1179,6 +1179,8 @@ namespace DBSyncTool.Services
                 return;
             }
 
+            MetadataDifferencesDeclined = false;
+
             if (table.IsMetadata)
             {
                 await ProcessSelectedMetadataAsync(table);
@@ -1218,8 +1220,7 @@ namespace DBSyncTool.Services
                 _logger($"─────────────────────────────────────────────");
                 _logger($"Processing single table: {tableName}");
                 ResetTier2CommitBound();
-                if (IsMetadataCopyEnabled(_config))
-                    HasPendingMetadataIdCorrection = true;
+                RequireMetadataIdCheck();
 
                 await ProcessSingleTableAsync(table, cancellationToken);
 

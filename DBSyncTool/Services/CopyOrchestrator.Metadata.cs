@@ -16,7 +16,8 @@ namespace DBSyncTool.Services
         private IReadOnlyList<string> _metadataDifferences = [];
         private string? _confirmedMetadataDifferences;
 
-        // Process Selected handles one table after the other: the first metadata table copies all of them
+        // From the copy to CorrectMetadataIdsAsync, over all retries. Process Selected handles one table after the
+        // other: the first metadata table copies all of them
         private bool _metadataCopiedInThisOperation;
 
         /// <summary>
@@ -182,7 +183,6 @@ namespace DBSyncTool.Services
         /// <summary>Called when a copy starts; Discover Tables must not change AxDB and does not call it.</summary>
         private void RequireMetadataIdCheck()
         {
-            _metadataCopiedInThisOperation = false;
             if (IsMetadataCopyEnabled(_config))
                 HasPendingMetadataIdCorrection = true;
         }
@@ -288,7 +288,8 @@ namespace DBSyncTool.Services
         /// </summary>
         public async Task<string?> CorrectMetadataIdsAsync()
         {
-            if (!HasPendingMetadataIdCorrection)
+            // Declined = nothing in AxDB changes, also not what an earlier copy left open; that stays pending
+            if (!HasPendingMetadataIdCorrection || MetadataDifferencesDeclined)
                 return null;
             bool metadataCopied = _metadataCopiedInThisOperation;
             _metadataCopiedInThisOperation = false;

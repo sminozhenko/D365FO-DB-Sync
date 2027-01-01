@@ -574,8 +574,9 @@ Test 'metadata: sequence of a metadata table that has the same ID in both databa
     Assert-Equal '(NEXT VALUE FOR [SEQ_90070])' (Get-RecIdDefault TABLEIDTABLE) 'default unchanged'
     $r = Invoke-Tool @('run') 'metadata_sequence_second'
     Assert-RunOk $r
-    # SQL Server takes one number per loaded row, although the rows bring their own RECID
-    Assert-That ([long](Get-SequenceValue SEQ_90070) -lt ($sequence + 1000)) 'a sequence that is high enough is not raised again'
+    # SQL Server takes one number per loaded row, although the rows bring their own RECID. A second raise would
+    # set the same value as the first
+    Assert-That ([long](Get-SequenceValue SEQ_90070) -gt $sequence) 'a sequence that is high enough is not set again'
     Assert-Equal 0 @($r.Log | Select-String 'SEQ_90070 raised').Count 'nothing raised in the second run'
 }
 
@@ -592,11 +593,12 @@ Test 'metadata: stopped during the copy, and after it while indexes are disabled
     Assert-Equal 130 $r.ExitCode 'exit code, stopped during the copy'
     Assert-MetadataUntouched
 
-    # ZZLARGE is loaded and waits for its indexes while the metadata tables are copied
+    # ZZLARGE is loaded and waits for its indexes while the metadata tables are copied; ZZNOROWVER fails and is retried
+    Invoke-TargetSql 'DELETE FROM ZZNOROWVER; ALTER TABLE ZZNOROWVER ADD EXTRACOL int NOT NULL'
     Set-TestConfig -Set ($metadataConfig + @{ truncateAllTables = $true })
     $lock = Open-TestTransaction $ctx.Target 'UPDATE TABLEIDTABLE SET NAME = NAME'; $lockLarge = $null
     try {
-        $run = Start-ToolInBackground @('run', '--tables', 'ZZLARGE,SQLDICTIONARY') 'metadata_stopped_rebuild'
+        $run = Start-ToolInBackground @('run', '--tables', 'ZZLARGE,ZZNOROWVER,SQLDICTIONARY', '--max-failures', '10', '--retry-failed', '1') 'metadata_stopped_rebuild'
         Assert-That (Wait-ForBlockedSession $lock) 'the copy waits for TABLEIDTABLE'
         $lockLarge = Open-TestTransaction $ctx.Target 'UPDATE TOP (1) ZZLARGE SET NAME = NAME'
         Close-TestTransaction $lock; $lock = $null
@@ -608,7 +610,17 @@ Test 'metadata: stopped during the copy, and after it while indexes are disabled
     Assert-That ($r.Result.message -match 'not checked and corrected.*indexes are still disabled') "the message names the open correction: $($r.Result.message)"
     Assert-Equal 90001 (Get-TargetTableId ZZSMALL) 'the metadata tables are replaced'
     Assert-Equal 'I_90006RECID' (Get-KeyName ZZSMALL) 'no key renamed while indexes are disabled'
+    Assert-Equal 1 @($r.Result.retries).Count 'the failed table was retried after the metadata copy'
     Assert-Equal 0 (Invoke-Tool @('rebuild-indexes') 'metadata_rebuild').ExitCode 'rebuild-indexes'
+    Invoke-TargetSql 'ALTER TABLE ZZNOROWVER DROP COLUMN EXTRACOL'
+
+    # The correction is still open: Discover Tables and a run without the answer must not make it
+    Assert-Equal 0 (Invoke-Tool @('discover') 'metadata_open_discover').ExitCode 'discover'
+    Assert-Equal 'I_90006RECID' (Get-KeyName ZZSMALL) 'discover changes nothing'
+    Invoke-SourceSql 'ALTER TABLE TABLEIDTABLE ADD SOURCECOL int NULL'
+    Assert-Equal 3 (Invoke-Tool @('run') 'metadata_open_declined').ExitCode 'exit code without the answer'
+    Assert-Equal 'I_90006RECID' (Get-KeyName ZZSMALL) 'a run without the answer changes nothing'
+
     Assert-RunOk (Invoke-Tool @('run', '--tables', 'ZZNOROWVER') 'metadata_after_rebuild') -Tables ZZNOROWVER
     Assert-SchemaFollowsTableIds
 }

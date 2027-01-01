@@ -105,14 +105,14 @@ namespace DBSyncTool.Services
                     unknownTables.Add(sequenceDefault.TableName);
                     continue;
                 }
-                bool hasTableId = sequenceDefault.TableIdText == tableId.ToString(CultureInfo.InvariantCulture);
+                bool defaultUsesOwnSequence = sequenceDefault.TableIdText == tableId.ToString(CultureInfo.InvariantCulture);
                 // The copy of every other table raises its sequence itself
-                if (hasTableId && !MetadataTables.Contains(sequenceDefault.TableName))
+                if (defaultUsesOwnSequence && !MetadataTables.Contains(sequenceDefault.TableName))
                     continue;
 
                 try
                 {
-                    if (hasTableId)
+                    if (defaultUsesOwnSequence)
                     {
                         await RaiseSequenceAsync(sequenceDefault, $"SEQ_{tableId}", connection, cancellationToken);
                     }
@@ -124,8 +124,9 @@ namespace DBSyncTool.Services
                 }
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
-                    _logger($"[AxDB] ERROR: RECID default of {sequenceDefault.TableName}: {ex.Message}");
-                    errors.Add($"RECID default of {sequenceDefault.TableName}: {ex.Message}");
+                    string subject = $"RECID {(defaultUsesOwnSequence ? "sequence" : "default")} of {sequenceDefault.TableName}";
+                    _logger($"[AxDB] ERROR: {subject}: {ex.Message}");
+                    errors.Add($"{subject}: {ex.Message}");
                 }
             }
 

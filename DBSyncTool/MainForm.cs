@@ -956,7 +956,14 @@ namespace DBSyncTool
                 int rebuilt = indexRebuildResult.Rebuilt;
                 Log($"Rebuilt {rebuilt} index(es)");
                 // A run that ended with disabled indexes left this step open
-                string? metadataIdError = _orchestrator is { } orchestrator ? await Task.Run(orchestrator.CorrectMetadataIdsAsync) : null;
+                string? metadataIdError = null;
+                if (_orchestrator is { HasPendingMetadataIdCorrection: true } orchestrator)
+                {
+                    Log("Correcting AxDB to the table IDs in its SQLDICTIONARY...");
+                    lblStatus.Text = "Correcting table IDs...";
+                    metadataIdError = await Task.Run(orchestrator.CorrectMetadataIdsAsync);
+                    lblStatus.Text = metadataIdError == null ? "Table IDs corrected" : "Table ID correction incomplete";
+                }
                 MessageBox.Show($"Rebuilt {rebuilt} index(es).", "Rebuild Indexes",
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
                 if (metadataIdError != null)
@@ -1110,6 +1117,13 @@ namespace DBSyncTool
                 {
                     string tableName = selectedTables[i];
                     await _orchestrator.ProcessSingleTableByNameAsync(tableName);
+
+                    // Otherwise every selected metadata table would ask the same question again
+                    if (_orchestrator.MetadataDifferencesDeclined)
+                    {
+                        Log($"Stopping Process Selected: the metadata tables were not accepted. {selectedTables.Count - i - 1} remaining table(s) skipped.");
+                        break;
+                    }
 
                     // Stop on the first failure so the user can fix and retry
                     var table = _orchestrator.GetTables()
@@ -1808,7 +1822,8 @@ namespace DBSyncTool
         private async Task AutoRetryFailedTablesAsync()
         {
             var failed = GetFailedTableNames();
-            if (failed.Count == 0) return;
+            // After a No to the metadata question a retry would only ask again
+            if (failed.Count == 0 || _orchestrator is { MetadataDifferencesDeclined: true }) return;
 
             if (_userStopRequested)
             {
