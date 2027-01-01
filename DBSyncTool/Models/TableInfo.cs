@@ -11,6 +11,7 @@ namespace DBSyncTool.Models
 
         // Strategy
         public CopyStrategyType StrategyType { get; set; }
+        public bool IsMetadata { get; set; }              // One of MetadataTables: copied together with the others, last
         public int? RecIdCount { get; set; }       // Explicit count or null for default
         public string SqlTemplate { get; set; } = string.Empty;  // For SQL strategy
         public bool UseTruncate { get; set; }    // -truncate flag
@@ -109,7 +110,7 @@ namespace DBSyncTool.Models
                         parts.Add(RecIdCount.HasValue ? $"SQL:{RecIdCount}" : "SQL");
                         break;
                     case CopyStrategyType.System:
-                        parts.Add("System");
+                        parts.Add(IsMetadata ? "Metadata" : "System");
                         break;
                 }
 

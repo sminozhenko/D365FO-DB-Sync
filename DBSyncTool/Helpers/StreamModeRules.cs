@@ -82,6 +82,10 @@ namespace DBSyncTool.Helpers
         {
             reason = string.Empty;
 
+            // Loaded together in one transaction (MetadataTablesCopier)
+            if (table.IsMetadata)
+                return false;
+
             string why;
             if (table.StrategyType == CopyStrategyType.System)
             {

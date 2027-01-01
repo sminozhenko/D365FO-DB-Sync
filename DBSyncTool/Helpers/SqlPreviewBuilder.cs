@@ -125,6 +125,9 @@ namespace DBSyncTool.Helpers
 
         public static string GenerateSqlForTable(TableInfo table, AppConfiguration config)
         {
+            if (table.IsMetadata)
+                return GenerateSqlForMetadataTable(table, config);
+
             var route = GetPreviewRoute(table, out string reason);
             string preview = route switch
             {
@@ -259,6 +262,30 @@ namespace DBSyncTool.Helpers
 
             sql.AppendLine("-- === NOT DONE FOR SYSTEM TABLES ===");
             sql.AppendLine("-- No delta comparison, no RecId/sequence update, no saved values written");
+
+            return sql.ToString();
+        }
+
+        /// <summary>Mirrors MetadataTablesCopier and MetadataIdCorrector.</summary>
+        private static string GenerateSqlForMetadataTable(TableInfo table, AppConfiguration config)
+        {
+            var sql = new System.Text.StringBuilder();
+            string backup = $"[{Services.MetadataTablesCopier.BackupSchema}].[{table.TableName}_<yyyyMMdd_HHmmss>]";
+
+            AppendPreviewHeader(sql, table, "METADATA - backup, then TRUNCATE + insert of all metadata tables in one transaction",
+                "Copy metadata is on; copied after the last other table", config, false);
+
+            sql.AppendLine("-- === ONE AxDB TRANSACTION FOR ALL METADATA TABLES ===");
+            sql.AppendLine($"SELECT * INTO {backup} FROM [dbo].[{table.TableName}]    -- the oldest and the newest backup are kept");
+            sql.AppendLine($"TRUNCATE TABLE [{table.TableName}]                             -- falls back to DELETE FROM [{table.TableName}] if referenced by FK/view");
+            sql.AppendLine("-- Tier2, piped into SqlBulkCopy:");
+            sql.AppendLine(table.FetchSql);
+            sql.AppendLine();
+            sql.AppendLine("-- === AFTERWARDS, ONCE PER RUN: AxDB SCHEMA FOLLOWS THE NEW TABLE IDS ===");
+            sql.AppendLine("-- For each RECID default that uses the sequence of another table ID:");
+            sql.AppendLine("--   CREATE SEQUENCE [SEQ_<new ID>] when missing, ALTER SEQUENCE ... RESTART WITH MAX(RECID) + 10000 when too low");
+            sql.AppendLine("--   ALTER TABLE ... DROP CONSTRAINT / ADD CONSTRAINT ... DEFAULT (NEXT VALUE FOR [SEQ_<new ID>]) FOR [RECID]");
+            sql.AppendLine("-- For each primary or unique key I_<old ID><name>: sp_rename to I_<new ID><name>");
 
             return sql.ToString();
         }

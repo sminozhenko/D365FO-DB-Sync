@@ -90,6 +90,9 @@ namespace DBSyncTool
             lblSystemTables3 = new Label();
             txtSystemTables3 = new TextBox();
             btnInitSystemTables3 = new Button();
+            chkCopyMetadataTables = new CheckBox();
+            lblMetadataTables = new Label();
+            txtMetadataTables = new TextBox();
 
             // Tables tab controls - 4 columns
             grpCol1 = new GroupBox();
@@ -811,6 +814,9 @@ namespace DBSyncTool
             tabSystem.Controls.Add(lblSystemTables3);
             tabSystem.Controls.Add(btnInitSystemTables3);
             tabSystem.Controls.Add(txtSystemTables3);
+            tabSystem.Controls.Add(chkCopyMetadataTables);
+            tabSystem.Controls.Add(lblMetadataTables);
+            tabSystem.Controls.Add(txtMetadataTables);
             tabSystem.Location = new Point(4, 24);
             tabSystem.Name = "tabSystem";
             tabSystem.Padding = new Padding(3);
@@ -910,6 +916,29 @@ namespace DBSyncTool
             txtSystemTables3.WordWrap = false;
             txtSystemTables3.Size = new Size(440, 255);
             txtSystemTables3.Font = new Font("Consolas", 9F);
+            //
+            // Metadata (right column, fixed list)
+            chkCopyMetadataTables.AutoSize = true;
+            chkCopyMetadataTables.Location = new Point(930, 45);
+            chkCopyMetadataTables.Name = "chkCopyMetadataTables";
+            chkCopyMetadataTables.Text = "Copy metadata?";
+            chkCopyMetadataTables.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
+            systemTablesTooltip.SetToolTip(chkCopyMetadataTables, "IDs of tables, fields, indexes, classes and enums. AxDB keeps a backup (schema DBSyncTool_Backup),\nthen the RECID sequences and key names are corrected to the new table IDs.");
+
+            lblMetadataTables.AutoSize = true;
+            lblMetadataTables.Location = new Point(930, 72);
+            lblMetadataTables.Name = "lblMetadataTables";
+            lblMetadataTables.Text = "Fixed list. Checked: all are replaced. Not checked: all are excluded.";
+
+            txtMetadataTables.Location = new Point(930, 98);
+            txtMetadataTables.Multiline = true;
+            txtMetadataTables.Name = "txtMetadataTables";
+            txtMetadataTables.ReadOnly = true;
+            txtMetadataTables.ScrollBars = ScrollBars.Both;
+            txtMetadataTables.WordWrap = false;
+            txtMetadataTables.Size = new Size(440, 260);
+            txtMetadataTables.Font = new Font("Consolas", 9F);
+            txtMetadataTables.Text = string.Join(Environment.NewLine, Models.MetadataTables.Names);
 
             // SavedRowValues Tab
             tabSavedRowValues.Controls.Add(lblOptimization);
@@ -1380,6 +1409,9 @@ namespace DBSyncTool
         private Label lblSystemTables3;
         private TextBox txtSystemTables3;
         private Button btnInitSystemTables3;
+        private CheckBox chkCopyMetadataTables;
+        private Label lblMetadataTables;
+        private TextBox txtMetadataTables;
 
         // Tables Tab - 4 columns
         private GroupBox grpCol1;

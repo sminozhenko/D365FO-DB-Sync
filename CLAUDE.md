@@ -513,7 +513,7 @@ D365FO has metadata/security tables that are NOT registered in SQLDICTIONARY and
 - Each list is newline-separated **exact** table names (no wildcards); each `CopySystemTablesN` toggle, when off, makes that list ignored
 - List 1 keeps the original field names for backward compatibility with existing configs
 
-**UI** — the **System** tab (3rd tab) shows three columns, each with a "Copy system tables N?" checkbox, a multiline list, and an **Init** button that loads defaults from the matching `[SystemTables]` / `[SystemTables2]` / `[SystemTables3]` section of `DefaultValues.ini`. Each list auto-populates from its section for new/empty configs (same pattern as System Excluded Tables). Default content: list 1 = security/licensing tables, list 2 = metadata/ID tables, list 3 = empty. All three toggles default off.
+**UI** — the **System** tab (3rd tab) shows three lists, each with a "Copy system tables N?" checkbox, a multiline list, and an **Init** button that loads defaults from the matching `[SystemTables]` / `[SystemTables2]` / `[SystemTables3]` section of `DefaultValues.ini`. Each list auto-populates from its section for new/empty configs (same pattern as System Excluded Tables). Default content: list 1 = security/licensing tables, list 2 = `METADATAEXTENSIONTABLE`, list 3 = empty. The ID tables have their own switch, see [Metadata Tables Copy](#metadata-tables-copy). All three toggles default off.
 
 **Behavior:**
 - During **Discover Tables**, the names from all **enabled** lists are merged and deduplicated, then processed after normal discovery. They are skipped in the normal loop so they are never double-added and always take System precedence.
@@ -526,6 +526,17 @@ D365FO has metadata/security tables that are NOT registered in SQLDICTIONARY and
   - **Identical-schema required**: Tier2 and AxDB column sets must match exactly; otherwise `FetchError` naming the differing columns
 - **Est Size(MB)** = full table size (`SizeGB × 1024`), since the entire table is copied.
 - **Processing** (`CopyOrchestrator.ProcessTableSystemModeAsync` → `AxDbDataService.InsertSystemTableDataAsync`): fetch full table → disable triggers → `TRUNCATE` (falls back to `DELETE` if FK/view-referenced) → `SqlBulkCopy` all columns → re-enable triggers. **No** delta comparison, RecId/sequence update, or timestamp persistence. Existing copy strategies are ignored for these tables.
+
+### Metadata Tables Copy
+
+`Models/MetadataTables.cs` is the fixed list of ID tables. `AppConfiguration.CopyMetadataTables` (**Copy metadata?** on the System tab) copies all of them or excludes all of them; `GetEnabledSystemTableNames` drops their names from the three System lists. Code: `CopyOrchestrator.Metadata.cs` (selection, question, order), `MetadataTablesCopier` (backup + load), `MetadataIdCorrector` (AxDB schema).
+
+- **Selection** (`IsMetadataSelected`): switch on and `SQLDICTIONARY` matches Tables to Copy; exclusions do not apply (the default ones contain `SQL*`). `null` = configuration from before the switch (`IsMetadataCopyEnabled`): on when an enabled System list contains `SQLDICTIONARY` and no exclusion matches. Single tables of the list named elsewhere are refused with `MetadataWarning` (message box, `warnings` in result.json).
+- **Different columns**: `MetadataDifferencesAccepted` is asked in `ConfirmMetadataDifferences` before the first table is copied, not hours later. Not accepted = nothing is copied (`MetadataDifferencesDeclined`, exit code 3).
+- **Copy**: after all workers have finished, because every other table still raises the sequence of its old ID. Backup (`SELECT INTO` schema `DBSyncTool_Backup`), TRUNCATE and load of all tables are one transaction, never the STREAM route: half a dictionary would make the next Discover skip the missing tables. Afterwards `AxDbTableId` of the discovered tables is refreshed.
+- **Correction** (`CorrectMetadataIdsAsync`): called after `RebuildDeferredIndexesAsync` in the same `finally`, and by the Rebuild Indexes button. Not while indexes are disabled: breadcrumb files find an index by its name, and this renames keys. It compares `sys.default_constraints` and `sys.key_constraints` with `SQLDICTIONARY`, so a second call changes nothing. Defaults: one transaction per table, the sequence is raised above MAX(RECID) first. Keys: all in one transaction through temporary names, because IDs can be swapped between tables. Plain index names are not changed.
+- `HasPendingMetadataIdCorrection` blocks the post-transfer actions; on the command line an incomplete correction is exit code 4. The repair is to copy the metadata tables again.
+- After the copy the AxDB dictionary describes Tier2 until the next D365FO synchronization, so Discover also checks the physical AxDB columns (`GetPhysicalColumnsAsync`).
 
 ### Columnstore Guard (SQL Server bug 3624)
 
@@ -577,7 +588,7 @@ Unified sandbox / developer environments (UDE) managed in the Power Platform adm
 - **Post-transfer actions are never run unless `--post-actions` is given**, even when the configuration has them enabled (the log says they were skipped). With the option, the configuration's own switches apply, as in the window.
 - **`--max-failures`** sets `CopyOrchestrator.MaxFailedTables` (default 1 = stop on the first failure, the window's behaviour, never set by the window). **`--retry-failed`** re-runs `ProcessTablesAsync` while tables are failed and stops without progress — the same loop as the window's **Auto retry failed**.
 - **Output folder** (`--out`, default `Logs\<config>_<time>` next to the program): `run.log`, `result.json` (written by `TryWriteResult`: outcome, exit code, summary, `failedTables` with their log lines, one entry per table incl. `mode` from `DescribeMode`), `progress.json` (rewritten every 5 s), and the `stop` file that the 5 s timer watches (→ `CopyOrchestrator.Stop`, and cancels `rebuild-indexes`). Ctrl+C does the same; a second Ctrl+C ends the process.
-- **Exit codes** (`ExitCodes`): 0 success, 1 tables failed / not processed / a table named in `--tables` was not found, 2 usage or configuration, 3 blocked by disabled indexes, 4 operation failed, 5 post-transfer action failed, 130 stopped.
+- **Exit codes** (`ExitCodes`): 0 success, 1 tables failed / not processed / a table named in `--tables` was not found, 2 usage or configuration, 3 blocked by disabled indexes or by metadata tables with different columns, 4 operation failed, 5 post-transfer action failed, 130 stopped.
 - **`ui-snapshot`** creates `MainForm` off-screen and `DrawToBitmap`s every tab to a PNG. It runs on the STA main thread (not through `Task.Run`). `ApplicationConfiguration.Initialize()` must keep its single call site in `Program.cs` (`InitializeUi`): the WinForms source generator emits that class next to the call, a second call site in another namespace breaks the build.
 - When a new prompt (`MessageBox`) is added to an operation in `MainForm`, decide what the command-line mode does instead and add it to `CliSession`.
 

@@ -8,7 +8,7 @@ using DBSyncTool.Helpers;
 
 namespace DBSyncTool.Services
 {
-    public class CopyOrchestrator
+    public partial class CopyOrchestrator
     {
         private readonly AppConfiguration _config;
         private Tier2DataService _tier2Service;
@@ -211,6 +211,8 @@ namespace DBSyncTool.Services
             AddSystemGroup(_config.CopySystemTables2, _config.SystemTables2);
             AddSystemGroup(_config.CopySystemTables3, _config.SystemTables3);
 
+            // Copied by the metadata switch or not at all
+            names.RemoveWhere(MetadataTables.Contains);
             return names;
         }
 
@@ -290,6 +292,8 @@ namespace DBSyncTool.Services
                     axDbRowCounts = await _axDbService.GetTableRowCountsAsync(cancellationToken);
 
                 var excludedFields = GetExcludedFieldsMap(_config.FieldsToExclude);
+                var physicalColumns = await _axDbService.GetPhysicalColumnsAsync(cancellationToken);
+                bool copyMetadata = IsMetadataSelected(inclusionPatterns);
 
                 int skipped = 0;
                 int processed = 0;
@@ -306,8 +310,12 @@ namespace DBSyncTool.Services
                     if (!MatchesAnyPattern(tableName, inclusionPatterns))
                         continue;
 
+                    bool isMetadata = MetadataTables.Contains(tableName);
+                    if (isMetadata && copyMetadata)
+                        continue;   // added below, with the others of the list
+
                     // Apply exclusion patterns
-                    if (MatchesAnyPattern(tableName, exclusionPatterns))
+                    if (isMetadata || MatchesAnyPattern(tableName, exclusionPatterns))
                     {
                         // If ShowExcludedTables is enabled and table has at least 1 record, add it with Excluded status
                         if (_config.ShowExcludedTables && rowCount > 0)
@@ -373,7 +381,15 @@ namespace DBSyncTool.Services
                     // ===========================================================
 
                     // Calculate copyable fields (intersection minus excluded)
-                    var copyableFields = tier2Fields.Intersect(axDbFields, StringComparer.OrdinalIgnoreCase).ToList();
+                    if (!physicalColumns.TryGetValue(tableName, out var tableColumns))
+                    {
+                        _logger($"Table {tableName} is in the AxDB SQLDICTIONARY but does not exist in AxDB, skipping");
+                        skipped++;
+                        continue;
+                    }
+                    var copyableFields = tier2Fields.Intersect(axDbFields, StringComparer.OrdinalIgnoreCase)
+                        .Where(tableColumns.Contains)
+                        .ToList();
                     var tableExcludedFields = excludedFields.ContainsKey(tableName.ToUpper())
                         ? excludedFields[tableName.ToUpper()]
                         : new List<string>();
@@ -502,6 +518,13 @@ namespace DBSyncTool.Services
                         }
                     }
                 }
+
+                _metadataDifferences = [];
+                MetadataWarning = null;
+                if (copyMetadata)
+                    processed += await AddMetadataTablesAsync();
+                else
+                    WarnAboutSingleMetadataTables(inclusionPatterns);
 
                 // Calculate total estimated size (tables with an unknown size - SQL filters - are not in it)
                 decimal totalEstimatedMB;
@@ -633,6 +656,8 @@ namespace DBSyncTool.Services
                     _logger("No pending tables to process");
                     return;
                 }
+                if (!ConfirmMetadataDifferences(pendingTables))
+                    return;
 
                 var stopwatch = Stopwatch.StartNew();
                 int completed = 0;
@@ -650,7 +675,8 @@ namespace DBSyncTool.Services
 
                 // Use explicit worker pattern with ConcurrentQueue for true N-way parallelism
                 // Each worker runs independently, pulling tables from the queue
-                var tableQueue = new ConcurrentQueue<TableInfo>(pendingTables);
+                var metadataTables = pendingTables.Where(t => t.IsMetadata).ToList();
+                var tableQueue = new ConcurrentQueue<TableInfo>(pendingTables.Where(t => !t.IsMetadata));
                 int totalCount = pendingTables.Count;
 
                 // Create exactly N worker tasks
@@ -721,6 +747,11 @@ namespace DBSyncTool.Services
 
                 await Task.WhenAll(workerTasks);
 
+                if (await ProcessMetadataTablesAsync(metadataTables, cancellationToken))
+                    completed += metadataTables.Count;
+                else
+                    failed += metadataTables.Count(t => t.Status != TableStatus.Pending);
+
                 stopwatch.Stop();
                 var totalTime = FormatTime((int)stopwatch.Elapsed.TotalSeconds);
                 var totalRecordsToCopy = pendingTables.Sum(t => t.RecordsToCopy);
@@ -777,6 +808,9 @@ namespace DBSyncTool.Services
                     return;
                 }
 
+                if (!ConfirmMetadataDifferences(failedTables))
+                    return;
+
                 _logger($"Retrying {failedTables.Count} failed tables");
 
                 // Reset failed tables to Pending for retry
@@ -797,7 +831,8 @@ namespace DBSyncTool.Services
                 int failed = 0;
 
                 // Use explicit worker pattern with ConcurrentQueue
-                var tableQueue = new ConcurrentQueue<TableInfo>(failedTables);
+                var metadataTables = failedTables.Where(t => t.IsMetadata).ToList();
+                var tableQueue = new ConcurrentQueue<TableInfo>(failedTables.Where(t => !t.IsMetadata));
                 int totalCount = failedTables.Count;
 
                 var workerTasks = Enumerable.Range(0, _config.ParallelWorkers).Select(async workerId =>
@@ -845,6 +880,11 @@ namespace DBSyncTool.Services
                 }).ToArray();
 
                 await Task.WhenAll(workerTasks);
+
+                if (await ProcessMetadataTablesAsync(metadataTables, cancellationToken))
+                    completed += metadataTables.Count;
+                else
+                    failed += metadataTables.Count(t => t.Status != TableStatus.Pending);
 
                 _logger($"Retry completed: {completed} succeeded, {failed} failed");
                 OnStatusUpdated($"Retry: {completed} succeeded, {failed} failed");
@@ -1017,6 +1057,9 @@ namespace DBSyncTool.Services
             var exclusionPatterns = GetPatterns(
                 CombineExclusionPatterns(_config.TablesToExclude, _config.SystemExcludedTables));
             var systemTableNames = GetEnabledSystemTableNames();
+            bool copyMetadata = IsMetadataSelected(inclusionPatterns);
+            if (copyMetadata && !GetTables().Any(t => t.IsMetadata))
+                _logger("[Metadata] WARNING: Copy metadata was switched on after Discover Tables - run Discover Tables to include the metadata tables");
 
             // Saved values may have been cleared or updated since the list was discovered
             _timestampManager.LoadFromConfig(_config);
@@ -1041,9 +1084,11 @@ namespace DBSyncTool.Services
                 bool isSystem = table.StrategyType == CopyStrategyType.System;
 
                 // Same filters Discover Tables applies, plus the System list toggles
-                bool excluded = !MatchesAnyPattern(table.TableName, inclusionPatterns) ||
-                                MatchesAnyPattern(table.TableName, exclusionPatterns) ||
-                                (isSystem && !systemTableNames.Contains(table.TableName));
+                bool excluded = table.IsMetadata
+                    ? !copyMetadata
+                    : !MatchesAnyPattern(table.TableName, inclusionPatterns) ||
+                      MatchesAnyPattern(table.TableName, exclusionPatterns) ||
+                      (isSystem && !systemTableNames.Contains(table.TableName));
 
                 if (excluded)
                 {
@@ -1057,6 +1102,17 @@ namespace DBSyncTool.Services
 
                 bool failed = table.Status == TableStatus.FetchError ||
                               table.Status == TableStatus.InsertError;
+
+                if (table.IsMetadata)
+                {
+                    if (failed)
+                    {
+                        table.Status = TableStatus.Pending;
+                        table.Error = string.Empty;
+                        requeued++;
+                    }
+                    continue;
+                }
 
                 if (isSystem)
                 {
@@ -1118,6 +1174,12 @@ namespace DBSyncTool.Services
             if (table.Status == TableStatus.Fetching || table.Status == TableStatus.Inserting)
             {
                 _logger($"Table {tableName} is currently being processed");
+                return;
+            }
+
+            if (table.IsMetadata)
+            {
+                await ProcessSelectedMetadataAsync(table);
                 return;
             }
 
@@ -2826,7 +2888,7 @@ namespace DBSyncTool.Services
             };
         }
 
-        private string CombineExclusionPatterns(string tablesToExclude, string systemExcludedTables)
+        private static string CombineExclusionPatterns(string tablesToExclude, string systemExcludedTables)
         {
             // Combine both exclusion lists
             var combined = new List<string>();
@@ -2840,7 +2902,7 @@ namespace DBSyncTool.Services
             return string.Join("\r\n", combined);
         }
 
-        private List<string> GetPatterns(string input)
+        private static List<string> GetPatterns(string input)
         {
             if (string.IsNullOrWhiteSpace(input))
                 return new List<string>();
@@ -2851,7 +2913,7 @@ namespace DBSyncTool.Services
                 .ToList();
         }
 
-        private bool MatchesAnyPattern(string tableName, List<string> patterns)
+        private static bool MatchesAnyPattern(string tableName, List<string> patterns)
         {
             if (patterns.Count == 0)
                 return false;
@@ -2865,7 +2927,7 @@ namespace DBSyncTool.Services
             return false;
         }
 
-        private bool MatchesPattern(string tableName, string pattern)
+        private static bool MatchesPattern(string tableName, string pattern)
         {
             // Convert wildcard pattern to regex
             string regexPattern = "^" + Regex.Escape(pattern).Replace("\\*", ".*") + "$";

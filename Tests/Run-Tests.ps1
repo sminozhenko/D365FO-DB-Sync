@@ -367,6 +367,209 @@ Test 'system tables: full copy, missing table, different columns' {
     Assert-That ((Get-TableResult $r ZZSYSMISSING).error -match 'OTHERNAME|NAME') 'the differing columns are named'
 }
 
+# =====================================================================================
+# Metadata tables: copied together, then the schema follows the new table IDs
+# =====================================================================================
+$metadataConfig = @{ tablesToInclude = "ZZ*`r`nSQLDICTIONARY"; copyMetadataTables = $true }
+
+function Use-DifferentTableIds {
+    # The same tables have other IDs in the source: ZZLARGE and ZZSMALL swapped, ZZNOROWVER without a sequence
+    # in the target, ZZEMPTY with an ID below 100. ZZDEVONLY exists only in the target.
+    Use-Fresh
+    $script:SourceDirty = $true
+    $both = @"
+CREATE TABLE ZZEMPTY (RECID bigint NOT NULL, TXT nvarchar(10) NOT NULL CONSTRAINT ZZEMPTY_TXT DEFAULT (''), CONSTRAINT I_90007RECID PRIMARY KEY (RECID));
+INSERT SQLDICTIONARY VALUES (90007, 0, 'ZZEMPTY', 'ZZEMPTY'), (90007, 1, 'RECID', 'RECID'), (90007, 2, 'TXT', 'TXT');
+CREATE TABLE TABLEIDTABLE (ID int NOT NULL, NAME nvarchar(40) NOT NULL);
+INSERT TABLEIDTABLE SELECT TABLEID, NAME FROM SQLDICTIONARY WHERE FIELDID = 0;
+"@
+    Invoke-SourceSql $both
+    Invoke-TargetSql $both
+    Invoke-SourceSql @"
+UPDATE SQLDICTIONARY SET TABLEID = CASE TABLEID WHEN 90001 THEN 90006 WHEN 90006 THEN 90001 WHEN 90002 THEN 90016 ELSE 45 END WHERE TABLEID IN (90001, 90006, 90002, 90007);
+DELETE TABLEIDTABLE; INSERT TABLEIDTABLE SELECT TABLEID, NAME FROM SQLDICTIONARY WHERE FIELDID = 0;
+"@
+    Invoke-TargetSql @"
+CREATE SEQUENCE SEQ_90007 AS bigint START WITH 5637144577; CREATE SEQUENCE SEQ_90050 AS bigint START WITH 5637144577;
+CREATE TABLE ZZDEVONLY (RECID bigint NOT NULL CONSTRAINT ZZDEVONLY_RECID DEFAULT (NEXT VALUE FOR [SEQ_90050]));
+ALTER TABLE ZZLARGE ADD CONSTRAINT ZZLARGE_RECID DEFAULT (NEXT VALUE FOR [SEQ_90001]) FOR RECID;
+ALTER TABLE ZZSMALL ADD CONSTRAINT ZZSMALL_RECID DEFAULT (NEXT VALUE FOR [SEQ_90006]) FOR RECID;
+ALTER TABLE ZZNOROWVER ADD CONSTRAINT ZZNOROWVER_RECID DEFAULT (NEXT VALUE FOR [SEQ_90002]) FOR RECID;
+ALTER TABLE ZZFKPARENT ADD CONSTRAINT ZZFKPARENT_RECID DEFAULT (NEXT VALUE FOR [SEQ_90005]) FOR RECID;
+ALTER TABLE ZZEMPTY ADD CONSTRAINT ZZEMPTY_RECID DEFAULT (NEXT VALUE FOR [SEQ_90007]) FOR RECID;
+"@
+}
+function Get-TargetTableId([string]$Table) { Invoke-TargetSql "SELECT TABLEID FROM SQLDICTIONARY WHERE FIELDID = 0 AND NAME = '$Table'" -Scalar }
+function Get-RecIdDefault([string]$Table) { Invoke-TargetSql "SELECT definition FROM sys.default_constraints WHERE name = '$($Table)_RECID'" -Scalar }
+function Get-KeyName([string]$Table) { Invoke-TargetSql "SELECT name FROM sys.key_constraints WHERE parent_object_id = OBJECT_ID('dbo.$Table')" -Scalar }
+function Get-BackupStamps { @(Invoke-TestSql -Database (Get-TestContext).Target -Query "SELECT DISTINCT RIGHT(name, 15) AS stamp FROM sys.tables WHERE schema_id = SCHEMA_ID('DBSyncTool_Backup') ORDER BY stamp" | ForEach-Object { $_.stamp }) }
+function Assert-MetadataUntouched {
+    Assert-Equal 90006 (Get-TargetTableId ZZSMALL) 'the target keeps its own table ID'
+    Assert-Equal 90006 (Invoke-TargetSql "SELECT ID FROM TABLEIDTABLE WHERE NAME = 'ZZSMALL'" -Scalar) 'the target keeps its own TABLEIDTABLE'
+    Assert-Equal '(NEXT VALUE FOR [SEQ_90006])' (Get-RecIdDefault ZZSMALL) 'default untouched'
+    Assert-Equal 'I_90006RECID' (Get-KeyName ZZSMALL) 'key name untouched'
+    Assert-Equal 0 @(Get-BackupStamps).Count 'no backup left behind'
+}
+function Assert-SchemaFollowsTableIds {
+    foreach ($t in @(@('ZZLARGE', '90006'), @('ZZSMALL', '90001'), @('ZZNOROWVER', '90016'), @('ZZFKPARENT', '90005'), @('ZZEMPTY', '45'))) {
+        Assert-Equal $t[1] (Get-TargetTableId $t[0]) "table ID of $($t[0]) taken over from the source"
+        Assert-Equal "(NEXT VALUE FOR [SEQ_$($t[1])])" (Get-RecIdDefault $t[0]) "RECID default of $($t[0])"
+    }
+    Assert-Equal 'I_90006RECID' (Get-KeyName ZZLARGE) 'key of ZZLARGE'
+    Assert-Equal 'I_90001RECID' (Get-KeyName ZZSMALL) 'key of ZZSMALL'
+    Assert-Equal 'I_045RECID' (Get-KeyName ZZEMPTY) 'key with a table ID below 100'
+    Assert-Equal 'I_90005RECID' (Get-KeyName ZZFKPARENT) 'key of a table with the same ID'
+    # A new record gets a number above every copied one
+    foreach ($t in 'ZZLARGE', 'ZZSMALL', 'ZZNOROWVER') {
+        $next = Invoke-TargetSql "DECLARE @s nvarchar(200) = (SELECT 'SELECT ' + REPLACE(REPLACE(definition, '(', ''), ')', '') FROM sys.default_constraints WHERE name = '$($t)_RECID'); EXEC (@s)" -Scalar
+        Assert-That ([long]$next -gt [long](Invoke-TargetSql "SELECT MAX(RECID) FROM $t" -Scalar)) "next RECID of $t ($next) is above the highest one"
+    }
+    Assert-Equal 5637144576 (Get-SequenceValue SEQ_45) 'sequence created for the empty table'
+}
+
+Test 'metadata: source table IDs, schema corrected, second run changes nothing, two backups' {
+    Use-DifferentTableIds
+    Set-TestConfig -Set $metadataConfig
+    $r = Invoke-Tool @('run') 'metadata_first'
+    Assert-RunOk $r
+    Assert-Synced -Tables SQLDICTIONARY, TABLEIDTABLE
+    Assert-Equal 'Metadata' (Get-TableResult $r SQLDICTIONARY).mode 'route'
+    Assert-SchemaFollowsTableIds
+    Assert-Equal '(NEXT VALUE FOR [SEQ_90050])' (Get-RecIdDefault ZZDEVONLY) 'a table that exists only in the target is not changed'
+    Assert-LogContains $r 'WARNING: 1 AxDB table\(s\) are not in the copied SQLDICTIONARY.*ZZDEVONLY'
+    $first = @(Get-BackupStamps)
+    Assert-Equal 1 $first.Count 'one backup'
+    Assert-Equal 90006 (Invoke-TargetSql "SELECT TABLEID FROM DBSyncTool_Backup.[SQLDICTIONARY_$($first[0])] WHERE FIELDID = 0 AND NAME = 'ZZSMALL'" -Scalar) 'the backup has the own table ID'
+
+    foreach ($run in 'second', 'third') {
+        $r = Invoke-Tool @('run') "metadata_$run"
+        Assert-RunOk $r
+        Assert-SchemaFollowsTableIds
+        Assert-LogContains $r 'RECID defaults set to the sequence of the new table ID: 0' $run
+        Assert-LogContains $r 'Key names changed to the new table ID: 0' $run
+    }
+    $stamps = @(Get-BackupStamps)
+    Assert-Equal 2 $stamps.Count 'oldest and newest backup kept'
+    Assert-Equal $first[0] $stamps[0] 'the first backup is still there'
+}
+
+Test 'metadata off: excluded although named, older configurations keep copying' {
+    Use-DifferentTableIds
+    $lists = @{ tablesToInclude = '*'; systemExcludedTables = ''; systemTables2 = "SQLDICTIONARY`r`nTABLEIDTABLE"; copySystemTables2 = $true }
+    Set-TestConfig -Set ($lists + @{ copyMetadataTables = $false })
+    $r = Invoke-Tool @('run') 'metadata_off'
+    Assert-RunOk $r
+    Assert-MetadataUntouched
+    Assert-That (($r.Result.warnings -join ' ') -match 'Not copied: SQLDICTIONARY, TABLEIDTABLE\..*use Copy metadata') 'the warning recommends Copy metadata'
+
+    # A single table named in Tables to Copy
+    $r = Invoke-Tool @('run', '--tables', 'ZZSMALL,TABLEIDTABLE') 'metadata_off_single'
+    Assert-Equal 1 $r.ExitCode 'a requested table was not copied'
+    Assert-That (($r.Result.warnings -join ' ') -match 'Not copied: TABLEIDTABLE.*use Copy metadata') 'warning for the single table'
+    Assert-MetadataUntouched
+
+    # Saved before the switch existed: SQLDICTIONARY excluded = it was not copied
+    $lists.systemExcludedTables = 'SQL*'; Set-TestConfig -Set $lists
+    Assert-RunOk (Invoke-Tool @('run') 'metadata_old_excluded')
+    Assert-MetadataUntouched
+
+    $lists.systemExcludedTables = ''; Set-TestConfig -Set $lists
+    Assert-RunOk (Invoke-Tool @('run') 'metadata_old_listed')
+    Assert-SchemaFollowsTableIds
+}
+
+Test 'metadata: a run limited to other tables leaves it alone, SQLDICTIONARY stands for the list' {
+    Use-DifferentTableIds
+    Set-TestConfig -Set $metadataConfig
+    Assert-RunOk (Invoke-Tool @('run', '--tables', 'ZZSMALL') 'metadata_not_named') -Tables ZZSMALL
+    Assert-MetadataUntouched
+    $r = Invoke-Tool @('run', '--tables', 'SQLDICTIONARY') 'metadata_named'
+    Assert-RunOk $r -Tables SQLDICTIONARY, TABLEIDTABLE
+    Assert-SchemaFollowsTableIds
+}
+
+Test 'metadata: different columns need an answer before anything is copied' {
+    Use-DifferentTableIds; Make-TargetDiffer
+    Invoke-SourceSql 'ALTER TABLE TABLEIDTABLE ADD SOURCECOL int NULL'
+    Invoke-TargetSql 'ALTER TABLE TABLEIDTABLE ADD TARGETCOL int NULL; CREATE TABLE ENUMIDTABLE (ID int NOT NULL);'
+    Set-TestConfig -Set $metadataConfig
+    $r = Invoke-Tool @('run') 'metadata_differs'
+    Assert-Equal 3 $r.ExitCode 'exit code without the answer'
+    foreach ($text in 'TABLEIDTABLE: only in Tier2, not copied: SOURCECOL', 'TABLEIDTABLE: only in AxDB, left empty: TARGETCOL', 'ENUMIDTABLE: not in Tier2') { Assert-LogContains $r $text }
+    Assert-MetadataUntouched
+    Assert-That (-not (Compare-TestTable ZZSMALL).Equal) 'no other table was copied either'
+
+    $r = Invoke-Tool @('run', '--accept-metadata-differences') 'metadata_accepted'
+    Assert-RunOk $r
+    Assert-SchemaFollowsTableIds
+    Assert-Equal 90001 (Invoke-TargetSql "SELECT ID FROM TABLEIDTABLE WHERE NAME = 'ZZSMALL'" -Scalar) 'common columns copied'
+}
+
+Test 'metadata: one table fails, all keep their own rows, --failed-from copies and corrects' {
+    Use-DifferentTableIds
+    Invoke-TargetSql "ALTER TABLE TABLEIDTABLE ALTER COLUMN NAME nvarchar(13) NOT NULL"
+    Invoke-SourceSql "INSERT TABLEIDTABLE VALUES (1, 'LONGER THAN THE TARGET COLUMN')"
+    Set-TestConfig -Set $metadataConfig
+    $r = Invoke-Tool @('run') 'metadata_failed'
+    Assert-Equal 1 $r.ExitCode 'exit code'
+    Assert-MetadataUntouched
+    Assert-Synced
+    Assert-That ((Get-TableResult $r SQLDICTIONARY).error -match 'No metadata table was changed: TABLEIDTABLE') 'the error names the table that failed'
+
+    Invoke-TargetSql "ALTER TABLE TABLEIDTABLE ALTER COLUMN NAME nvarchar(40) NOT NULL"
+    $r = Invoke-Tool @('run', '--failed-from', (Join-Path $r.Dir 'result.json')) 'metadata_repair'
+    Assert-RunOk $r -Tables SQLDICTIONARY, TABLEIDTABLE
+    Assert-SchemaFollowsTableIds
+}
+
+Test 'metadata: program killed in the middle of the copy' {
+    Use-DifferentTableIds
+    Set-TestConfig -Set $metadataConfig
+    # TABLEIDTABLE comes after SQLDICTIONARY: its TRUNCATE waits for this transaction
+    $blocker = Open-TestTransaction $ctx.Target 'UPDATE TABLEIDTABLE SET NAME = NAME'
+    try {
+        $run = Start-ToolInBackground @('run', '--tables', 'SQLDICTIONARY') 'metadata_killed'
+        $waiting = Wait-ForBlockedSession $blocker
+        $run.Process.Kill(); $run.Process.WaitForExit()
+    } finally { Close-TestTransaction $blocker }
+    Assert-That $waiting 'the copy was waiting for TABLEIDTABLE when the program was killed'
+    Assert-That ((Get-Content (Join-Path $run.Dir 'run.log') -Raw) -match '\[Metadata\] SQLDICTIONARY: ') 'SQLDICTIONARY was already replaced in the open transaction'
+    Assert-MetadataUntouched
+    Assert-RunOk (Invoke-Tool @('run') 'metadata_after_kill')
+    Assert-SchemaFollowsTableIds
+}
+
+Test 'metadata: key name already used, post-transfer actions do not run' {
+    Use-DifferentTableIds
+    Invoke-TargetSql 'CREATE TABLE ZZOTHER (ID int NOT NULL CONSTRAINT I_045RECID PRIMARY KEY)'
+    Set-TestConfig -Set ($metadataConfig + @{ executePostTransferActions = $true; executePostTransferAuto = $true; postTransferSqlScripts = 'DELETE FROM ZZSMALL' })
+    $r = Invoke-Tool @('run', '--post-actions') 'metadata_key_used'
+    Assert-Equal 4 $r.ExitCode 'exit code'
+    Assert-That ($r.Result.message -match 'I_90007RECID -> I_045RECID') 'the message names the key'
+    Assert-Equal 'I_90006RECID' (Get-KeyName ZZSMALL) 'no key was renamed'
+    Assert-Equal '(NEXT VALUE FOR [SEQ_90001])' (Get-RecIdDefault ZZSMALL) 'the defaults are corrected anyway'
+    Assert-Synced -Tables ZZSMALL
+    Invoke-TargetSql 'DROP TABLE ZZOTHER'
+    Assert-RunOk (Invoke-Tool @('run', '--tables', 'SQLDICTIONARY') 'metadata_key_free') -Tables SQLDICTIONARY
+    Assert-SchemaFollowsTableIds
+}
+
+Test 'metadata: column and table that only the copied SQLDICTIONARY knows' {
+    Use-DifferentTableIds
+    Invoke-SourceSql @"
+ALTER TABLE ZZSMALL ADD SOURCECOL int NULL; INSERT SQLDICTIONARY VALUES (90001, 99, 'SOURCECOL', 'SOURCECOL');
+CREATE TABLE ZZSOURCEONLY (RECID bigint NOT NULL); INSERT ZZSOURCEONLY VALUES (1);
+INSERT SQLDICTIONARY VALUES (90060, 0, 'ZZSOURCEONLY', 'ZZSOURCEONLY'), (90060, 1, 'RECID', 'RECID');
+"@
+    Set-TestConfig -Set ($metadataConfig + @{ truncateAllTables = $true })
+    foreach ($run in 'first', 'second') {
+        $r = Invoke-Tool @('run') "metadata_physical_$run"
+        Assert-Equal 0 $r.ExitCode "exit code of the $run run ($($r.Result.message))"
+        Assert-Equal 0 (Invoke-TestSql -Scalar -Query "SELECT COUNT(*) FROM (SELECT RECID, TXT FROM $((Get-TestContext).Source).dbo.ZZSMALL EXCEPT SELECT RECID, TXT FROM $((Get-TestContext).Target).dbo.ZZSMALL) x") "ZZSMALL after the $run run"
+    }
+    Assert-LogContains $r 'ZZSOURCEONLY is in the AxDB SQLDICTIONARY but does not exist in AxDB'
+}
+
 Test 'special tables in a full reload: columnstore, change tracking, foreign key, trigger' {
     Use-Fresh; Make-TargetDiffer
     Set-TestConfig -Set @{ truncateAllTables = $true }
