@@ -99,7 +99,7 @@ namespace DBSyncTool.Models
         public string BackupPathPattern { get; set; } = "";  // e.g. J:\MSSQL_BACKUP\AxDB_[yyyy_MM_dd_HHmm].bak
 
         // PowerShell script settings
-        public string PowerShellScriptPath { get; set; } = "";  // Path to .ps1 file
+        public string PowerShellScriptPath { get; set; } = "";  // Path to .ps1 file, run after the backup or without one when the backup is off
         public bool PowerShellAutoExecute { get; set; } = false;
 
         // Last backup path (resolved, stored after successful backup)

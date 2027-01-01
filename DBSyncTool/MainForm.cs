@@ -1297,7 +1297,7 @@ namespace DBSyncTool
             }
         }
 
-        private async Task<bool> ExecutePowerShellAsync(string backupFilePath)
+        private async Task<bool> ExecutePowerShellAsync(string? backupFilePath)
         {
             Log("═══════════════════════════════════════════════════════════════════");
             Log("Starting PowerShell script execution...");
@@ -1330,13 +1330,6 @@ namespace DBSyncTool
             {
                 MessageBox.Show("No PowerShell script path specified.", "Information",
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-
-            if (string.IsNullOrWhiteSpace(_currentConfig.LastBackupPath))
-            {
-                MessageBox.Show("No backup has been performed yet. Run a backup first.",
-                    "Information", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
@@ -1376,6 +1369,7 @@ namespace DBSyncTool
         private void BtnPowerShellHelp_Click(object? sender, EventArgs e)
         {
             string helpText = @"param(
+    # Mandatory: without a backup the script fails instead of running without a file
     [Parameter(Mandatory=$true)]
     [string]$BackupFilePath
 )
@@ -2019,14 +2013,24 @@ namespace DBSyncTool
                             backupSuccess = bSuccess;
                         }
 
-                        // Auto-execute PowerShell if enabled and backup succeeded
+                        // Auto-execute PowerShell after the backup, or without one when the backup is switched off
                         if (chkPowerShellAutoExecute.Checked &&
-                            !string.IsNullOrWhiteSpace(txtPowerShellScriptPath.Text) &&
-                            backupSuccess &&
-                            !string.IsNullOrWhiteSpace(_currentConfig.LastBackupPath))
+                            !string.IsNullOrWhiteSpace(txtPowerShellScriptPath.Text))
                         {
-                            Log("Auto-executing PowerShell script...");
-                            await ExecutePowerShellAsync(_currentConfig.LastBackupPath);
+                            string? skipReason =
+                                !postTransferSuccess ? "the SQL scripts failed" :
+                                !chkBackupDatabaseEnabled.Checked || backupSuccess ? null :
+                                string.IsNullOrWhiteSpace(txtBackupPath.Text) ? "the backup is switched on but has no path" :
+                                "the backup failed";
+                            if (skipReason == null)
+                            {
+                                Log("Auto-executing PowerShell script...");
+                                await ExecutePowerShellAsync(backupSuccess ? _currentConfig.LastBackupPath : null);
+                            }
+                            else
+                            {
+                                Log($"PowerShell script skipped: {skipReason}");
+                            }
                         }
                     }
                 }

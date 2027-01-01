@@ -179,8 +179,8 @@ The **Post-Transfer Actions** tab lets you configure actions that run automatica
 
 **PowerShell Script:**
 1. Specify path to a `.ps1` script (use **...** button to browse)
-2. The script receives `-BackupFilePath` parameter with the resolved backup path
-3. Check **Execute automatically after successful backup** for auto-execution
+2. After a backup the script receives its path as the parameter `-BackupFilePath`. With the backup switched off it runs without this parameter, so a script that needs the file should declare it as mandatory
+3. Check **Execute automatically after successful transfer (and backup, if enabled)** for auto-execution. The script does not run when the SQL scripts or an enabled backup failed
 4. Click **?** button to copy a sample script template to clipboard
 
 **Example PowerShell script** (upload backup to Azure Blob):
@@ -299,7 +299,7 @@ running in the window.
 - **Post-Transfer Actions**: Configurable chain of actions after successful sync:
   - **SQL Scripts**: Run custom SQL commands (e.g., cleanup, index rebuild)
   - **Database Backup**: Automated backup with date-time tokens in path and real-time progress
-  - **PowerShell Script**: Run a .ps1 script with backup file path as parameter (e.g., upload to blob storage)
+  - **PowerShell Script**: Run a .ps1 script, after a backup with its path as parameter (e.g., upload to blob storage)
 
 ### Strategy Syntax
 

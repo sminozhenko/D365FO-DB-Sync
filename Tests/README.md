@@ -81,9 +81,10 @@ own `Config` folder. The names are fixed, so start only one test run at a time o
 - saved values written by ten workers at the same time (`SavedValuesRace.ps1`, no database: drives
   `TimestampManager` / `MaxRecIdManager` directly; needs PowerShell 7.5+, otherwise SKIP)
 - `discover`, `get-sql`, `clear-saved`, post-transfer actions only with `--post-actions`, `ui-snapshot`
+- the PowerShell post-transfer script: backup off, on, failed and without a path, after failed SQL scripts, a failing script, its output in the log
 
 Not covered: the window's own click handlers, Request JIT (needs a unified environment and a browser
-sign-in), backup and PowerShell post-transfer steps.
+sign-in).
 
 ## Adding a test
 

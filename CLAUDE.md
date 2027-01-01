@@ -239,9 +239,9 @@ By default, the system matches the last X records between AxDB and Tier2. For so
 
 **PowerShellService** (`Services/PowerShellService.cs`)
 - Runs user-specified .ps1 scripts in-process via `Microsoft.PowerShell.SDK`
-- Passes `-BackupFilePath` parameter with the resolved backup path
+- Passes `-BackupFilePath` with the resolved backup path; without a backup the parameter is left out
 - Sets execution policy to `Bypass` (process-scoped) before invocation
-- Streams script output (Information/Error/Warning/Verbose) to log via raw logger (no timestamp prefix)
+- Streams script output (normal output through `Out-String -Stream`, Information/Error/Warning/Verbose) to log via raw logger (no timestamp prefix)
 - Used as third step in post-transfer action chain
 
 **BackupService** (`Services/BackupService.cs`)
@@ -653,8 +653,8 @@ Critical optimization in `Models/SqlDictionaryCache.cs`:
 - Saved values storage — newline-separated `TABLENAME,value` entries, **comma**-separated (not pipe), table name uppercased: `Tier2Timestamps` and `AxDBTimestamps` hold `TABLENAME,0xHEXVALUE`, `MaxTransferredRecIds` holds `TABLENAME,12345`. Written by `TimestampManager.FormatTimestampText` / `MaxRecIdManager.FormatMaxRecIdText` and parsed back by their `Parse*` counterparts; `SavedValuesHelper` splits on the same comma when clearing a table's values
 - `TruncateThresholdPercent` controls INCREMENTAL vs TRUNCATE mode decision (default: 40)
 - `AutoRetryFailed`: automatic bounded re-run of Process Tables after Process Tables / Run All / Retry Failed ends with failed tables (default: false)
-- `PowerShellScriptPath`: Path to .ps1 script executed after backup
-- `PowerShellAutoExecute`: Whether to auto-run PowerShell script after successful backup
+- `PowerShellScriptPath`: Path to .ps1 script executed after the SQL scripts and the backup
+- `PowerShellAutoExecute`: Whether to auto-run the PowerShell script: after a successful backup, or without one when `BackupDatabaseEnabled` is off
 - `LastBackupPath`: Resolved path from last successful backup (persisted for manual PowerShell execution)
 
 **TimestampManager** (`Helpers/TimestampManager.cs`)
@@ -973,7 +973,7 @@ Used for tables without SysRowVersion OR when optimization not available:
 
 **UI-specific modifications:**
 - MainForm uses TabControl with five tabs: "Tables" (static), "Connection-{Alias}" (dynamic), "System" (system tables copy — checkbox + list + Init button), "Saved Values" (timestamps/RecIds), "Post-Transfer Actions" (SQL scripts, backup, PowerShell)
-- Post-transfer execution chain: SQL scripts → Database Backup → PowerShell script (each step conditional on previous success); runs from `ExecuteOperationAsync`'s `finally`, after any automatic retries
+- Post-transfer execution chain: SQL scripts → Database Backup → PowerShell script (each step conditional on previous success; a step that is switched off does not stop the next one; a skipped script is logged); runs from `ExecuteOperationAsync`'s `finally`, after any automatic retries
 - Other Settings group (`grpCol4`): Records to copy, **Force truncate mode**, **Auto retry failed** (see [Auto Retry Failed](#auto-retry-failed)), **Execute Post-Transfer Actions**
 - DataGridView bound to `List<TableInfo>` via events from CopyOrchestrator
 - Copy strategy group buttons: **Sort** (sort strategies + save) and **Clear Saved** (clear saved values for selected strategy lines — see [Strategy Changes vs Saved Values](#strategy-changes-vs-saved-values))
