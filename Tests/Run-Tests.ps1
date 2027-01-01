@@ -453,6 +453,121 @@ Test 'metadata: source table IDs, schema corrected, second run changes nothing, 
     Assert-Equal $first[0] $stamps[0] 'the first backup is still there'
 }
 
+function Use-TargetOnlyTables {
+    # Registered tables that only the target has. ZZKEEPID: ID free in the source. ZZPLAN (SQL name ZZPLAN_): ID 45 is ZZEMPTY
+    # in the source, so its key blocks the key of ZZEMPTY. ZZTAKEN: ID used in TABLEIDTABLE only. ZZROOT with the child table
+    # ZZCHILD (no table of its own): the source still knows both names, with other table and field IDs. ZZPARENT: ID free, but the
+    # source uses the one of its child ZZNEWCHILD, and the one of its grandchild ZZGRANDCHILD as a ROOTID only.
+    Use-DifferentTableIds
+    $both = @"
+ALTER TABLE TABLEIDTABLE ADD CONSTRAINT PK_ZZTABLEID PRIMARY KEY (NAME), CONSTRAINT UQ_ZZTABLEID UNIQUE (ID);
+CREATE TABLE SYSTABLEIDTABLE (ID int NOT NULL UNIQUE, NAME nvarchar(40) NOT NULL, RECID bigint NOT NULL UNIQUE, SYSROWVERSION timestamp NOT NULL);
+CREATE TABLE TABLEFIELDIDTABLE (ROOTID int NOT NULL, TABLEID int NOT NULL, ID int NOT NULL, NAME nvarchar(40) NOT NULL, RECID bigint NOT NULL UNIQUE, PRIMARY KEY (ROOTID, NAME), UNIQUE (ROOTID, ID));
+CREATE TABLE SYSANCESTORSTABLE (TABLEID int NOT NULL, PARENTID int NOT NULL);
+CREATE TABLE TABLEINDEXIDTABLE (TABLEID int NOT NULL, ID int NOT NULL, NAME nvarchar(40) NOT NULL, RECID bigint NOT NULL UNIQUE, UNIQUE (TABLEID, ID));
+CREATE TABLE TABLEFULLTEXTIDTABLE (TABLEID int NOT NULL, ID int NOT NULL, NAME nvarchar(40) NOT NULL, RECID bigint NOT NULL UNIQUE, UNIQUE (TABLEID, ID));
+CREATE TABLE TABLEMETADATATABLE (TABLEID int NOT NULL UNIQUE, TABLEGROUP int NOT NULL);
+INSERT TABLEINDEXIDTABLE VALUES (90005, 1, 'IDX', 4294967296 + 90005); INSERT TABLEFULLTEXTIDTABLE VALUES (90005, 1, 'IDX', 4294967296 + 90005); INSERT TABLEMETADATATABLE VALUES (90005, 1);
+"@
+    # Last, after the rows are there: RECID as in D365FO
+    $recIds = @"
+ALTER TABLE TABLEIDTABLE ADD RECID bigint NULL; ALTER TABLE SQLDICTIONARY ADD RECID bigint NULL;
+EXEC ('UPDATE TABLEIDTABLE SET RECID = ID; WITH d AS (SELECT RECID, ROW_NUMBER() OVER (ORDER BY TABLEID, FIELDID) AS n FROM SQLDICTIONARY) UPDATE d SET RECID = n;
+CREATE UNIQUE INDEX UQ_ZZIDRECID ON TABLEIDTABLE (RECID); CREATE UNIQUE INDEX UQ_ZZDICTRECID ON SQLDICTIONARY (RECID)');
+"@
+    Invoke-SourceSql $both
+    Invoke-TargetSql $both
+    Invoke-SourceSql @"
+INSERT TABLEIDTABLE VALUES (90072, 'ZZVIEWONLY'), (90073, 'ZZVIEWONLY2'), (90085, 'ZZROOT'), (90086, 'ZZCHILD');
+INSERT SYSTABLEIDTABLE (ID, NAME, RECID) VALUES (90001, 'ZZSMALL', 500), (90085, 'ZZROOT', 501);
+INSERT TABLEFIELDIDTABLE SELECT ROOTID, TABLEID, ID, NAME, ID * 4294967296 + TABLEID FROM (VALUES (90001, 90001, 1, 'TXT'), (90085, 90085, 1, 'B'), (90085, 90085, 2, 'A'), (90085, 90086, 3, 'C'), (90091, 90001, 9, 'LEFTOVER')) v (ROOTID, TABLEID, ID, NAME);
+INSERT SYSANCESTORSTABLE VALUES (90001, 90001), (90085, 90085), (90086, 90086), (90086, 90085);
+$recIds
+"@
+    Invoke-TargetSql @"
+CREATE SEQUENCE SEQ_90070 AS bigint START WITH 1000; CREATE SEQUENCE SEQ_45 AS bigint START WITH 5637144576; CREATE SEQUENCE SEQ_90072 AS bigint START WITH 1000; CREATE SEQUENCE SEQ_90080 AS bigint START WITH 1000;
+CREATE TABLE ZZKEEPID (RECID bigint NOT NULL CONSTRAINT ZZKEEPID_RECID DEFAULT (NEXT VALUE FOR [SEQ_90070]), CONSTRAINT I_90070RECID PRIMARY KEY (RECID));
+CREATE TABLE ZZPLAN_ (RECID bigint NOT NULL CONSTRAINT ZZPLAN__RECID DEFAULT (NEXT VALUE FOR [SEQ_45]), CONSTRAINT I_045RECID PRIMARY KEY (RECID));
+CREATE TABLE ZZTAKEN (RECID bigint NOT NULL CONSTRAINT ZZTAKEN_RECID DEFAULT (NEXT VALUE FOR [SEQ_90072]), CONSTRAINT I_90072RECID PRIMARY KEY (RECID));
+CREATE TABLE ZZROOT (RECID bigint NOT NULL CONSTRAINT ZZROOT_RECID DEFAULT (NEXT VALUE FOR [SEQ_90080]), A int NULL, B int NULL, C int NULL, CONSTRAINT I_90080RECID PRIMARY KEY (RECID));
+CREATE SEQUENCE SEQ_90090 AS bigint START WITH 1000;
+CREATE TABLE ZZPARENT (RECID bigint NOT NULL CONSTRAINT ZZPARENT_RECID DEFAULT (NEXT VALUE FOR [SEQ_90090]), CONSTRAINT I_90090RECID PRIMARY KEY (RECID));
+INSERT ZZKEEPID VALUES (1), (2); INSERT ZZPLAN_ VALUES (3), (6000000000000); INSERT ZZTAKEN VALUES (5); INSERT ZZROOT VALUES (6, 1, 2, 3);
+INSERT SQLDICTIONARY VALUES (90070, 0, 'ZZKEEPID', 'ZZKEEPID'), (90070, 1, 'RECID', 'RECID'), (45, 0, 'ZZPLAN', 'ZZPLAN_'), (45, 1, 'RECID', 'RECID'),
+    (90072, 0, 'ZZTAKEN', 'ZZTAKEN'), (90072, 1, 'RECID', 'RECID'), (90080, 0, 'ZZROOT', 'ZZROOT'), (90080, 1, 'A', 'A'), (90080, 2, 'B', 'B'), (90080, 3, 'C', 'C'), (90090, 0, 'ZZPARENT', 'ZZPARENT'), (90090, 1, 'RECID', 'RECID');
+INSERT TABLEIDTABLE VALUES (90070, 'ZZKEEPID'), (45, 'ZZPLAN'), (90072, 'ZZTAKEN'), (90080, 'ZZROOT'), (90081, 'ZZCHILD'), (90090, 'ZZPARENT'), (90073, 'ZZNEWCHILD'), (90091, 'ZZGRANDCHILD');
+INSERT SYSTABLEIDTABLE (ID, NAME, RECID) VALUES (90070, 'ZZKEEPID', 501), (45, 'ZZPLAN', 502);
+INSERT TABLEFIELDIDTABLE SELECT ROOTID, TABLEID, ID, NAME, ID * 4294967296 + TABLEID FROM (VALUES (45, 45, 1, 'X'), (90080, 90080, 1, 'A'), (90080, 90080, 2, 'B'), (90080, 90081, 3, 'C'), (90090, 90073, 1, 'D'), (90090, 90091, 2, 'E')) v (ROOTID, TABLEID, ID, NAME);
+INSERT SYSANCESTORSTABLE VALUES (90070, 90070), (45, 45), (90072, 90072), (90080, 90080), (90081, 90081), (90081, 90080), (90090, 90090), (90073, 90073), (90073, 90090), (90091, 90091), (90091, 90073), (90091, 90090);
+INSERT TABLEINDEXIDTABLE VALUES (45, 1, 'IDX', 4294967296 + 45); INSERT TABLEFULLTEXTIDTABLE VALUES (45, 1, 'IDX', 4294967296 + 45); INSERT TABLEMETADATATABLE VALUES (45, 7);
+$recIds
+"@
+}
+function Get-TargetList([string]$Query) { @(Invoke-TestSql -Database (Get-TestContext).Target -Query $Query | ForEach-Object { $_.v }) -join ' ' }
+
+Test 'metadata: target-only tables stay registered, also after a second run' {
+    Use-TargetOnlyTables
+    Set-TestConfig -Set $metadataConfig
+    foreach ($run in 'first', 'second') {
+        $r = Invoke-Tool @('run') "metadata_targetonly_$run"
+        # Exit code 0: the key of ZZPLAN no longer blocks the one of ZZEMPTY
+        Assert-Equal 0 $r.ExitCode "exit code of the $run run ($($r.Result.message))"
+        Assert-SchemaFollowsTableIds
+        foreach ($t in @(@('ZZKEEPID', 'ZZKEEPID', 90070), @('ZZPLAN', 'ZZPLAN_', 90094), @('ZZTAKEN', 'ZZTAKEN', 90095), @('ZZROOT', 'ZZROOT', 90085), @('ZZPARENT', 'ZZPARENT', 90090))) {
+            Assert-Equal $t[2] (Get-TargetTableId $t[0]) "$run run: table ID of $($t[0])"
+            Assert-Equal $t[2] (Invoke-TargetSql "SELECT ID FROM TABLEIDTABLE WHERE NAME = '$($t[0])'" -Scalar) "$run run: TABLEIDTABLE of $($t[0])"
+            Assert-Equal "(NEXT VALUE FOR [SEQ_$($t[2])])" (Get-RecIdDefault $t[1]) "$run run: RECID default of $($t[0])"
+            Assert-Equal "I_$($t[2])RECID" (Get-KeyName $t[1]) "$run run: key of $($t[0])"
+        }
+        Assert-Equal '3 6000000000000' (Get-TargetList 'SELECT CAST(RECID AS varchar(20)) AS v FROM ZZPLAN_ ORDER BY RECID') "$run run: the rows are still there"
+        Assert-Equal '0:ZZROOT 1:A 2:B 3:C' (Get-TargetList "SELECT CONCAT(FIELDID, ':', NAME) AS v FROM SQLDICTIONARY WHERE TABLEID = 90085 ORDER BY FIELDID") "$run run: dictionary fields of ZZROOT"
+        Assert-Equal '90085:1:A 90085:2:B 90086:3:C' (Get-TargetList "SELECT CONCAT(TABLEID, ':', ID, ':', NAME) AS v FROM TABLEFIELDIDTABLE WHERE ROOTID = 90085 ORDER BY ID") "$run run: one set of field IDs, the one of the target"
+        Assert-Equal '90085:90085 90086:90085 90086:90086' (Get-TargetList "SELECT CONCAT(TABLEID, ':', PARENTID) AS v FROM SYSANCESTORSTABLE WHERE TABLEID IN (90085, 90086) ORDER BY TABLEID, PARENTID") "$run run: child table under the new ID of its parent"
+        Assert-Equal 90086 (Invoke-TargetSql "SELECT ID FROM TABLEIDTABLE WHERE NAME = 'ZZCHILD'" -Scalar) "$run run: table ID of the child table"
+        Assert-Equal '90090:90090 90092:90090 90092:90092 90092:90093 90093:90090 90093:90093' (Get-TargetList "SELECT CONCAT(TABLEID, ':', PARENTID) AS v FROM SYSANCESTORSTABLE WHERE TABLEID IN (90090, 90092, 90093) ORDER BY TABLEID, PARENTID") "$run run: child and grandchild with a new ID"
+        Assert-Equal '90093:1:D 90092:2:E' (Get-TargetList "SELECT CONCAT(TABLEID, ':', ID, ':', NAME) AS v FROM TABLEFIELDIDTABLE WHERE ROOTID = 90090 ORDER BY ID") "$run run: fields of child and grandchild"
+        foreach ($t in 'TABLEFIELDIDTABLE', 'TABLEINDEXIDTABLE', 'TABLEFULLTEXTIDTABLE') { Assert-Equal 0 (Invoke-TargetSql "SELECT COUNT(*) FROM $t WHERE RECID <> ID * 4294967296 + TABLEID" -Scalar) "$run run: RECID in $t as D365FO calculates it" }
+        Assert-Equal 0 (Invoke-TargetSql 'SELECT COUNT(*) FROM TABLEIDTABLE WHERE RECID <> ID OR RECID IS NULL' -Scalar) "$run run: RECID in TABLEIDTABLE"
+        Assert-Equal 0 (Invoke-TargetSql 'SELECT COUNT(*) FROM SQLDICTIONARY WHERE RECID IS NULL' -Scalar) "$run run: RECID in SQLDICTIONARY"
+        Assert-Equal '90005:1 90094:7' (Get-TargetList "SELECT CONCAT(TABLEID, ':', TABLEGROUP) AS v FROM TABLEMETADATATABLE ORDER BY TABLEID") "$run run: TABLEMETADATATABLE"
+        foreach ($t in 'TABLEINDEXIDTABLE', 'TABLEFULLTEXTIDTABLE') { Assert-Equal '90005 90094' (Get-TargetList "SELECT CAST(TABLEID AS varchar(9)) AS v FROM $t ORDER BY TABLEID") "$run run: $t" }
+        Assert-Equal '45:0 90001:1 90070:1 90085:1 90094:1' (Get-TargetList "SELECT CONCAT(i.ID, ':', (SELECT COUNT(*) FROM SYSTABLEIDTABLE s WHERE s.ID = i.ID)) AS v FROM TABLEIDTABLE i WHERE i.ID IN (45, 90001, 90070, 90085, 90094) ORDER BY i.ID") "$run run: SYSTABLEIDTABLE"
+        Assert-Equal 'ZZVIEWONLY' (Invoke-TargetSql 'SELECT NAME FROM TABLEIDTABLE WHERE ID = 90072' -Scalar) "$run run: the source entry with the old ID of ZZTAKEN"
+        Assert-LogContains $r 'Only in AxDB, kept: ZZKEEPID \(2 rows\), table ID 90070' $run
+        if ($run -eq 'first') { Assert-LogContains $r 'Only in AxDB, kept: ZZPLAN \(2 rows\), table ID 45 -> 90094' }
+    }
+}
+
+Test 'metadata: an error while a target-only table is registered again changes nothing' {
+    Use-TargetOnlyTables
+    # A bulk copy does not fire triggers: only the restored rows do
+    Invoke-TargetSql "CREATE TRIGGER ZZFAIL ON TABLEFIELDIDTABLE AFTER INSERT AS THROW 50000, 'ZZFAIL', 1"
+    Set-TestConfig -Set $metadataConfig
+    $r = Invoke-Tool @('run') 'metadata_targetonly_failed'
+    Assert-Equal 1 $r.ExitCode 'exit code'
+    Assert-That ((Get-TableResult $r SQLDICTIONARY).error -match 'No metadata table was changed: .*ZZFAIL') 'the error says what failed'
+    Assert-MetadataUntouched
+    Assert-Equal 45 (Get-TargetTableId ZZPLAN) 'the target-only table keeps its ID'
+    Invoke-TargetSql 'DROP TRIGGER ZZFAIL'
+    Assert-Equal 0 (Invoke-Tool @('run', '--failed-from', (Join-Path $r.Dir 'result.json')) 'metadata_targetonly_repair').ExitCode 'exit code of the repeated run'
+    Assert-SchemaFollowsTableIds
+}
+
+Test 'metadata: target-only tables are left out with a warning when the names cannot be compared' {
+    Use-DifferentTableIds
+    Set-TestConfig -Set $metadataConfig
+    $r = Invoke-Tool @('run') 'metadata_targetonly_incomplete'
+    Assert-RunOk $r
+    Assert-LogContains $r 'WARNING: Tables that exist only in AxDB are not registered again: not copied: SYSANCESTORSTABLE'
+
+    Invoke-SourceSql 'CREATE TABLE SYSANCESTORSTABLE (TABLEID int NOT NULL, PARENTID int NOT NULL)'
+    Invoke-TargetSql 'CREATE TABLE SYSANCESTORSTABLE (TABLEID int NOT NULL, PARENTID int NOT NULL); ALTER TABLE SQLDICTIONARY ALTER COLUMN SQLNAME nvarchar(128) COLLATE Latin1_General_100_CI_AS_KS NOT NULL'
+    $r = Invoke-Tool @('run') 'metadata_targetonly_collation'
+    Assert-Equal 0 $r.ExitCode "exit code ($($r.Result.message))"
+    Assert-LogContains $r 'are not registered again: SQLDICTIONARY\.SQLNAME has the collation Latin1_General_100_CI_AS_KS, the database '
+    Assert-SchemaFollowsTableIds
+}
+
 Test 'metadata off: excluded although named, older configurations keep copying' {
     Use-DifferentTableIds
     $lists = @{ tablesToInclude = '*'; systemExcludedTables = ''; systemTables2 = "SQLDICTIONARY`r`nTABLEIDTABLE"; copySystemTables2 = $true }
